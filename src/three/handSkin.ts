@@ -8,7 +8,7 @@ import * as THREE from 'three';
     positions   f32 × 3 × n   (right hand, hand space, at the bind pose)
     bone index  u8  × 4 × n   (0 = hand, 1 + 3·chain + joint)
     bone weight u8  × 4 × n   (sums to 255)
-    extra       u8  × 2 × n   (fingernail 0..255, forearm fade 0..255)
+    extra       u8  × 2 × n   (fingernail field: over 128 inside the nail; forearm fade 0..255)
     triangles   u16 × 3 × t   (u32 when n ≥ 65536)
 */
 
@@ -127,13 +127,16 @@ export function skinMaterial(color: THREE.Color, glow: Float32Array): THREE.Mesh
       .replace(
         '#include <color_fragment>',
         `#include <color_fragment>
-        diffuseColor.rgb = mix(diffuseColor.rgb, uNail, vExtra.x);
+        // the nail is where the field passes 0.5; fwidth keeps the edge crisp and smooth at any zoom
+        float nailW = max(fwidth(vExtra.x), 0.004);
+        float nailM = smoothstep(0.5 - nailW, 0.5 + nailW, vExtra.x);
+        diffuseColor.rgb = mix(diffuseColor.rgb, uNail, nailM);
         diffuseColor.a *= vExtra.y;`,
       )
       .replace(
         '#include <roughnessmap_fragment>',
         `#include <roughnessmap_fragment>
-        roughnessFactor = mix(roughnessFactor, 0.22, vExtra.x);`,
+        roughnessFactor = mix(roughnessFactor, 0.22, nailM);`,
       )
       .replace(
         '#include <emissivemap_fragment>',

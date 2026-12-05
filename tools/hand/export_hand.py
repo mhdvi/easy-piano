@@ -28,6 +28,8 @@ KEY = 0.0235 / 1.08  # metres per app unit: a white key is 23.5 mm, and the hand
 SCALE = 1.0 / KEY
 FOREARM = 0.075  # metres of forearm kept behind the wrist joint (it fades out)
 PAD = 0.27  # fingertip pad radius in app units: the tip target sits this far inside the end of the finger
+NAIL_SIDE = 0.55  # the nail covers the back of the finger out to this cosine from straight up (about 57 degrees each side)
+NAIL_BASE = 0.5  # the cuticle sits this far along the last bone
 KNUCKLE_CENTRE = Vector((0.0, 0.0, -3.1))  # where the middle of the knuckle line sits in hand space
 
 bm_obj = HumanService.create_human()
@@ -283,22 +285,27 @@ for i, v in enumerate(dl):
     # forearm fade: fully opaque up to the wrist, gone at the cut
     behind = p.z - wristApp.z
     fade = 1 - max(0.0, min(1.0, (behind - 0.2) / (FOREARM * SCALE - 0.5)))
-    # fingernail: the back of the last bone of a finger, toward its end
+    # fingernail: the back of the outer half of the last bone of a finger.
+    # Stored as a smooth signed distance to the nail's outline (0.5 on the edge, more inside,
+    # less outside), not as on/off: the GPU blends it linearly across each triangle and the
+    # shader cuts it at 0.5, so the edge is crisp and rounded instead of smeared over the skin.
     nail = 0.0
     b, w = ws[0]
-    if b > 0 and (b - 1) % 3 == 2 and w > 0.55:
+    if b > 0 and (b - 1) % 3 == 2 and w > 0.4:
         c = (b - 1) // 3
         Rj, pj = frames[c][2]
         local = Rj.transposed() @ (p - pj)
         along = -local.z
         L3 = specs[c]['lens'][2]
         r = math.hypot(local.x, local.y) or 1
-        # the nail faces away from the way the finger curls, which is -y in every chain frame
-        up = Vector((0, 1, 0))
-        facing = (local.x * up.x + local.y * up.y) / r
-        if along > L3 * 0.15 and along < L3 + PAD * 0.85 and facing > 0.62:
-            edge = min(1.0, (facing - 0.62) / 0.12) * min(1.0, (along - L3 * 0.15) / 0.25)
-            nail = edge
+        # the nail faces away from the way the finger curls, which is +y in every chain frame
+        facing = local.y / r
+        side = (facing - NAIL_SIDE) / 0.22          # across the finger: ~70% of its width
+        base = (along - L3 * NAIL_BASE) / 0.22      # the cuticle
+        tip = (L3 + PAD * 0.75 - along) / 0.12      # the free edge, just past the fingertip
+        k = 4.0
+        field = -math.log(math.exp(-k * side) + math.exp(-k * base) + math.exp(-k * tip)) / k
+        nail = 0.5 + 0.5 * max(-1.0, min(1.0, field))
     extra.append((nail, fade))
 
 tris = [tuple(t.vertices) for t in hm.loop_triangles]

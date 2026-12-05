@@ -1,6 +1,6 @@
 // Draws public/models/hand.bin from a few sides into a PNG with a tiny software renderer (CPU only),
 // so the exported hand can be checked without a browser or GPU.
-// Run: node tools/hand/preview.mjs [out.png] [pose.json]
+// Run: node tools/hand/preview.mjs [out.png] [pose.json]   (ZOOM=3 for a close look at the fingertips)
 import { readFileSync, writeFileSync } from 'node:fs';
 import { deflateSync } from 'node:zlib';
 
@@ -64,9 +64,20 @@ for (let i = 0; i < n; i++) for (let k = 0; k < 3; k++) {
   lo[k] = Math.min(lo[k], P[i * 3 + k]);
   hi[k] = Math.max(hi[k], P[i * 3 + k]);
 }
-const ctr = lo.map((l, k) => (l + hi[k]) / 2);
+let ctr = lo.map((l, k) => (l + hi[k]) / 2);
 const ext = Math.max(...hi.map((h, k) => h - lo[k]));
-const scale = (S * 0.9) / ext;
+// ZOOM=3: closer, centred on the fingertips (the nails)
+const zoom = Number(process.env.ZOOM ?? 1);
+if (zoom !== 1) {
+  const c = [0, 0, 0];
+  let m = 0;
+  for (let i = 0; i < n; i++) if (EX[i * 2] > 128) {
+    for (let k = 0; k < 3; k++) c[k] += P[i * 3 + k];
+    m++;
+  }
+  if (m) ctr = c.map((x) => x / m);
+}
+const scale = ((S * 0.9) / ext) * zoom;
 const light = [0.35, 0.8, 0.5];
 const ll = Math.hypot(...light);
 const L = light.map((x) => x / ll);
