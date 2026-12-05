@@ -69,7 +69,7 @@ export function drawCards(c: DrawCtx) {
       const bh = bubbleH * scale;
 
       g.save();
-      g.globalAlpha = dim ? 0.3 : past ? Math.max(0.15, 1 - (nowX - x1) / 200) : 1;
+      g.globalAlpha = (dim ? 0.3 : past ? Math.max(0.15, 1 - (nowX - x1) / 200) : 1) * (e.outsideLoop(n) ? 0.3 : 1);
       if (active || expected.has(n.id)) {
         g.shadowColor = color;
         g.shadowBlur = 24 + (expected.has(n.id) ? 10 * Math.sin(c.time * 7) : 0);

@@ -114,6 +114,23 @@ export const IconKeys = ({ size, ...p }: P) => (
     <path d="M7 4v9h3V4M14 4v9h3V4" fill="currentColor" />
   </svg>
 );
+/** a keyboard seen at an angle (a trapezoid) or flat from above */
+export const IconView = ({ size, above, ...p }: P & { above?: boolean }) => (
+  <svg {...base(size)} {...p}>
+    {above ? (
+      <>
+        <rect x="3" y="5" width="18" height="14" rx="2" />
+        <path d="M9 5v14M15 5v14" />
+        <path d="M7.5 5v7h3V5M13.5 5v7h3V5" fill="currentColor" />
+      </>
+    ) : (
+      <>
+        <path d="M6 6h12l3.5 13h-19z" />
+        <path d="M10 6l-1 13M14 6l1 13" />
+      </>
+    )}
+  </svg>
+);
 export const IconSpeed = ({ size, ...p }: P) => (
   <svg {...base(size)} {...p}>
     <path d="M12 14l4-6" />

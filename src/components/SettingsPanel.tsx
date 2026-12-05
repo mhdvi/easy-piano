@@ -145,6 +145,18 @@ export function SettingsPanel({ onClose, inPlayer, midiDevices }: { onClose: () 
             </div>
             <Toggle checked={s.showFingers} onChange={(v) => s.set({ showFingers: v })} label="Finger numbers" hint="1 thumb · 2 pointer · 3 middle · 4 ring · 5 pinky" />
             <Toggle checked={s.keyLabels} onChange={(v) => s.set({ keyLabels: v })} label="Names on the keys" />
+            <div className="sheet-row">
+              <span className="row-label">See the piano</span>
+              <Segmented
+                size="sm"
+                value={s.pianoView}
+                onChange={(v) => s.set({ pianoView: v })}
+                options={[
+                  { value: 'angled', label: 'At an angle' },
+                  { value: 'above', label: 'From above' },
+                ]}
+              />
+            </div>
             <Toggle checked={s.showHands} onChange={(v) => s.set({ showHands: v })} label="Show the 3D guide hands" />
           </Section>
 

@@ -75,7 +75,7 @@ export function drawSheet(c: DrawCtx) {
       const isExp = expected.has(n.id);
 
       g.save();
-      g.globalAlpha = dim ? 0.3 : x < gutter ? Math.max(0, (x - gutter + 60) / 60) : 1;
+      g.globalAlpha = (dim ? 0.3 : x < gutter ? Math.max(0, (x - gutter + 60) / 60) : 1) * (e.outsideLoop(n) ? 0.3 : 1);
       // duration trail
       g.fillStyle = rgba(color, active ? 0.42 : 0.18);
       g.beginPath();

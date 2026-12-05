@@ -11,13 +11,15 @@ export function Timeline({ engine, beat, loopOn, loopA, loopB, onLoopChange }: {
   onLoopChange: (a: number, b: number) => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
+  const trackRef = useRef<HTMLDivElement>(null);
   const drag = useRef<'seek' | 'a' | 'b' | null>(null);
   const len = engine.song.length;
   const bars = engine.song.bars;
   const pct = (b: number) => `${Math.max(0, Math.min(1, b / len)) * 100}%`;
 
   const beatAt = (clientX: number) => {
-    const r = ref.current!.getBoundingClientRect();
+    // measure the track itself: the outer box has padding, and the marks are placed on the track
+    const r = trackRef.current!.getBoundingClientRect();
     return Math.max(0, Math.min(1, (clientX - r.left) / r.width)) * len;
   };
   const snap = (b: number) => {
@@ -31,11 +33,11 @@ export function Timeline({ engine, beat, loopOn, loopA, loopB, onLoopChange }: {
     if (loopOn) {
       const da = Math.abs(b - loopA);
       const db = Math.abs(b - loopB);
-      const near = (len / (ref.current!.clientWidth || 1)) * 14;
+      const near = (len / (trackRef.current!.clientWidth || 1)) * (e.pointerType === 'mouse' ? 14 : 28);
       if (Math.min(da, db) < near) drag.current = da < db ? 'a' : 'b';
       else drag.current = 'seek';
     } else drag.current = 'seek';
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
+    ref.current!.setPointerCapture(e.pointerId);
     move(e);
   };
   const move = (e: React.PointerEvent) => {
@@ -58,7 +60,7 @@ export function Timeline({ engine, beat, loopOn, loopA, loopB, onLoopChange }: {
 
   return (
     <div className="timeline" ref={ref} onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up}>
-      <div className="tl-track">
+      <div className="tl-track" ref={trackRef}>
         {bars.map((b, i) => (
           <i key={i} className="tl-tick" style={{ left: pct(b) }} />
         ))}

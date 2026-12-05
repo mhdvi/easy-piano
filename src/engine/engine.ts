@@ -66,7 +66,8 @@ export class Engine {
   private streak = 0;
   private bestStreak = 0;
   private loopPass = 0;
-  private wrongAtPassStart = 0;
+  /** wrong keys and missed notes in the current loop pass (to decide on speeding up) */
+  private slips = 0;
   private hitQuality = new Map<number, Quality>();
   private listeners = new Map<keyof EventMap, Set<Listener<never>>>();
 
@@ -108,6 +109,11 @@ export class Engine {
 
   get startPoint(): number {
     return this.loopOn ? this.loopA : 0;
+  }
+
+  /** A note outside the looped part: it is not played, scored or waited for while looping. */
+  outsideLoop(n: NoteEvent): boolean {
+    return this.loopOn && (n.start < this.loopA - 1e-6 || n.start >= this.loopB - 1e-6);
   }
 
   play() {
@@ -159,6 +165,7 @@ export class Engine {
     this.wrong = 0;
     this.streak = 0;
     this.bestStreak = 0;
+    this.slips = 0;
     this.hitQuality.clear();
   }
 
@@ -167,8 +174,10 @@ export class Engine {
     this.loopA = Math.max(0, Math.min(a, this.song.length));
     this.loopB = Math.max(this.loopA + 0.5, Math.min(b, this.song.length));
     this.loopPass = 0;
-    this.wrongAtPassStart = this.wrong;
-    if (on && (this.beat < this.loopA || this.beat >= this.loopB)) this.seek(this.loopA);
+    this.slips = 0;
+    // jump into the part, unless the playhead is already in it or counting in to it
+    const lead = this.countIn ? this.song.beatsPerBar : 0;
+    if (on && (this.beat < this.loopA - lead - 1e-3 || this.beat >= this.loopB)) this.seek(this.loopA);
     this.emit('state', undefined);
   }
 
@@ -179,7 +188,8 @@ export class Engine {
    */
   nextTarget(): number | null {
     const notes = this.song.notes;
-    const from = this.beat - 1e-3;
+    // while counting in to a looped part, the notes before it are not wanted
+    const from = Math.max(this.beat - 1e-3, this.loopOn ? this.loopA - 1e-6 : -Infinity);
     const until = this.loopOn ? this.loopB - 1e-6 : Infinity;
     for (let i = 0; i < notes.length; i++) {
       const n = notes[i];
@@ -210,7 +220,7 @@ export class Engine {
     const w = this.window() * 1.5;
     const out: number[] = [];
     this.song.notes.forEach((n, i) => {
-      if (Math.abs(n.start - this.beat) <= w && this.status[i] === PENDING && this.isUserNote(n)) out.push(n.midi);
+      if (Math.abs(n.start - this.beat) <= w && this.status[i] === PENDING && this.isUserNote(n) && !this.outsideLoop(n)) out.push(n.midi);
     });
     return out;
   }
@@ -272,9 +282,10 @@ export class Engine {
       for (let i = 0; i < notes.length; i++) {
         const n = notes[i];
         if (n.start > next) break;
-        if (this.status[i] === PENDING && this.isUserNote(n) && n.start + w < next && n.start >= this.statsFrom - 1e-6) {
+        if (this.status[i] === PENDING && this.isUserNote(n) && n.start + w < next && n.start >= this.statsFrom - 1e-6 && !this.outsideLoop(n)) {
           this.status[i] = MISSED;
           this.streak = 0;
+          this.slips++;
           this.emit('miss', { note: n });
         }
       }
@@ -291,13 +302,15 @@ export class Engine {
 
   private completeLoopPass() {
     this.loopPass++;
-    const clean = this.wrong - this.wrongAtPassStart <= 1;
+    const clean = this.slips <= 1;
     if (this.autoSpeedUp && clean && this.speed < 1) {
       this.speed = Math.min(1, Math.round((this.speed + 0.05) * 100) / 100);
     }
-    this.wrongAtPassStart = this.wrong;
     const keepPlaying = this.playing;
-    this.seek(this.loopA);
+    // let the last notes of the pass fade out naturally instead of being cut off
+    for (const id of this.sounding) piano.noteOff(this.song.notes[id].midi, 0.5);
+    this.sounding.clear();
+    this.seek(this.loopA); // also starts a fresh pass: score and slips reset
     if (this.countIn) this.beat = this.loopA - Math.min(this.song.beatsPerBar, 2);
     this.playing = keepPlaying;
     this.emit('loop', { pass: this.loopPass, speed: this.speed });
@@ -329,7 +342,7 @@ export class Engine {
       const group = notes.filter((n, i) => Math.abs(n.start - g) < 1e-6 && this.status[i] === PENDING && this.isUserNote(n));
       const match = group.find((n) => this.matches(n, midi, source));
       if (!match) {
-        this.flashWrong(midi);
+        if (this.beat >= this.startPoint - 1e-6) this.flashWrong(midi);
         return;
       }
       // a microphone hears one clear pitch: let it count for the whole chord
@@ -345,7 +358,7 @@ export class Engine {
     for (let i = 0; i < notes.length; i++) {
       const n = notes[i];
       if (n.start > this.beat + w) break;
-      if (this.status[i] !== PENDING || !this.isUserNote(n) || !this.matches(n, midi, source)) continue;
+      if (this.status[i] !== PENDING || !this.isUserNote(n) || this.outsideLoop(n) || !this.matches(n, midi, source)) continue;
       const d = Math.abs(n.start - this.beat);
       if (d <= w && d < bestD) {
         best = n;
@@ -353,7 +366,8 @@ export class Engine {
       }
     }
     if (!best) {
-      this.flashWrong(midi);
+      // keys tried while counting in are not mistakes yet
+      if (this.beat >= this.startPoint - 1e-6) this.flashWrong(midi);
       return;
     }
     const secs = bestD * this.spb();
@@ -366,6 +380,7 @@ export class Engine {
 
   private flashWrong(midi: number) {
     this.wrong++;
+    this.slips++;
     this.streak = 0;
     this.flashes.set(midi, { t: performance.now(), good: false });
     this.emit('wrong', { midi });

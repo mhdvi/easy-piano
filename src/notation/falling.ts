@@ -75,7 +75,7 @@ export function drawFalling(c: DrawCtx) {
     const isExpected = expected.has(n.id);
 
     g.save();
-    g.globalAlpha = user ? 1 : 0.38;
+    g.globalAlpha = (user ? 1 : 0.38) * (e.outsideLoop(n) ? 0.3 : 1);
     if (active || isExpected) {
       g.shadowColor = color;
       g.shadowBlur = isExpected ? 18 + 10 * Math.sin(c.time * 7) : 22;

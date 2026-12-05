@@ -14,6 +14,7 @@ npm run preview      # serve the production build
 npm run test:songs   # check every song: bar lengths, hands, ranges (add --fingers <song-id|all>)
 npm run test:hands   # play every song through the 3D hand rig (no rendering): fingertips on their keys, relaxed resting fingers (add --verbose)
 npm run test:mic     # feed synthetic piano sounds through the microphone listener: melodies, soft playing, bass, chords, false alarms
+npm run test:loop    # practise looped parts of every song: never stuck, only the part is scored, speeds up only after clean rounds
 ```
 
 Microphone and MIDI need a secure origin: `localhost` or HTTPS.
@@ -25,6 +26,7 @@ Microphone and MIDI need a secure origin: `localhost` or HTTPS.
 - **Three ways to practise:** *Watch first*, *Wait for me* (stops until the right key is pressed) and *Play along* (keeps going and gives stars).
 - **One hand at a time,** with the other hand played for you (or silent).
 - **Loop a part:** drag the gold handles on the timeline; optionally speed up a little after each clean pass.
+- **See the piano at an angle or from above** (button at the bottom left of the notes, or in settings).
 - **Play on anything:** tap the 3D keys (multi-touch, glide), computer keyboard (Z-row and Q-row, arrows shift octave), MIDI keyboards, or a real piano through the microphone.
 - Progress, stars and a daily streak are saved in the browser.
 

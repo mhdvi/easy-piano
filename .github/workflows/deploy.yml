@@ -26,6 +26,7 @@ jobs:
       - run: npm run test:songs
       - run: npm run test:hands
       - run: npm run test:mic
+      - run: npm run test:loop
       - run: npm run build
       - name: Publish dist/ to the gh-pages branch
         working-directory: dist

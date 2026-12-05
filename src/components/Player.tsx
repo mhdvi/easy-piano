@@ -14,7 +14,7 @@ import { SONGS } from '../songs/index.ts';
 import { useProgress, useSettings } from '../state/store.ts';
 import { HAND_COLORS, noteColor } from '../theme.ts';
 import { PianoScene, type KeyMap } from '../three/PianoScene.ts';
-import { IconBack, IconExpand, IconHand, IconLoop, IconMic, IconPause, IconPlay, IconRestart, IconSettings, IconSpeed } from './Icons.tsx';
+import { IconBack, IconExpand, IconHand, IconLoop, IconMic, IconPause, IconPlay, IconRestart, IconSettings, IconSpeed, IconView } from './Icons.tsx';
 import { Results } from './Results.tsx';
 import { SettingsPanel } from './SettingsPanel.tsx';
 import { Timeline } from './Timeline.tsx';
@@ -121,6 +121,7 @@ export function Player({ song, onExit, onSwitchSong }: { song: Song; onExit: () 
       names: s.names,
       keyLabels: s.keyLabels,
       colors: s.colors,
+      view: s.pianoView,
       hintFor: s.keyboardHints ? (m) => kb.labelFor(m) : null,
     });
     sceneRef.current = scene;
@@ -283,9 +284,10 @@ export function Player({ song, onExit, onSwitchSong }: { song: Song; onExit: () 
       names: settings.names,
       keyLabels: settings.keyLabels,
       colors: settings.colors,
+      view: settings.pianoView,
       hintFor: settings.keyboardHints && kb ? (m) => kb.labelFor(m) : null,
     });
-  }, [settings.quality, settings.showHands, settings.names, settings.keyLabels, settings.colors, settings.keyboardHints]);
+  }, [settings.quality, settings.showHands, settings.names, settings.keyLabels, settings.colors, settings.keyboardHints, settings.pianoView]);
 
   // ---- microphone ----
   useEffect(() => {
@@ -428,6 +430,18 @@ export function Player({ song, onExit, onSwitchSong }: { song: Song; onExit: () 
               </span>
             )}
           </div>
+          <button
+            className={`view-toggle ${settings.pianoView === 'above' ? 'on' : ''}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              settings.set({ pianoView: settings.pianoView === 'above' ? 'angled' : 'above' });
+            }}
+            title={settings.pianoView === 'above' ? 'Show the piano at an angle' : 'Show the piano from above'}
+            aria-label={settings.pianoView === 'above' ? 'Show the piano at an angle' : 'Show the piano from above'}
+          >
+            <IconView size={18} above={settings.pianoView !== 'above'} />
+            <span className="hide-sm">{settings.pianoView === 'above' ? 'Angled view' : 'View from above'}</span>
+          </button>
           <AnimatePresence>
             {streak >= 3 && settings.mode !== 'watch' && (
               <motion.div className="streak-chip" key="streak" initial={{ opacity: 0, scale: 0.8 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0 }}>

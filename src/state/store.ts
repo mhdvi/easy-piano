@@ -7,6 +7,7 @@ export type PracticeMode = 'watch' | 'wait' | 'flow';
 export type HandsChoice = 'both' | 'R' | 'L';
 export type Quality = 'high' | 'balanced' | 'battery';
 export type ColorStyle = 'hands' | 'rainbow';
+export type PianoView = 'angled' | 'above';
 
 export interface Settings {
   notation: NotationStyle;
@@ -15,6 +16,8 @@ export interface Settings {
   keyLabels: boolean;
   colors: ColorStyle;
   showHands: boolean;
+  /** the 3D keyboard seen at an angle, or straight from above */
+  pianoView: PianoView;
   volume: number;
   beatClicks: boolean;
   countIn: boolean;
@@ -45,6 +48,7 @@ export const useSettings = create<Settings & { set: (p: Partial<Settings>) => vo
       keyLabels: true,
       colors: 'hands',
       showHands: true,
+      pianoView: 'angled',
       volume: 0.8,
       beatClicks: false,
       countIn: true,

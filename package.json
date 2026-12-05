@@ -11,7 +11,8 @@
     "typecheck": "tsc -b",
     "test:songs": "node --experimental-strip-types scripts/check-songs.ts",
     "test:hands": "node --experimental-strip-types scripts/check-hands.ts",
-    "test:mic": "node --experimental-strip-types scripts/check-mic.ts"
+    "test:mic": "node --experimental-strip-types scripts/check-mic.ts",
+    "test:loop": "node --experimental-strip-types scripts/check-loop.ts"
   },
   "dependencies": {
     "@fontsource-variable/outfit": "^5.3.0",

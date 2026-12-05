@@ -8,7 +8,7 @@ import type { Hand } from '../music/types.ts';
 import type { Engine } from '../engine/engine.ts';
 import { AUTO } from '../engine/engine.ts';
 import { HAND_COLORS, noteColor } from '../theme.ts';
-import type { ColorStyle, Quality } from '../state/store.ts';
+import type { ColorStyle, PianoView, Quality } from '../state/store.ts';
 
 import { BLACK_LEN, BLACK_TOP, BLACK_W, PRESS_ANGLE_BLACK, PRESS_ANGLE_WHITE, WHITE_H, WHITE_LAND_Z, WHITE_LEN } from './dims.ts';
 import { HandDriver } from './HandDriver.ts';
@@ -29,8 +29,12 @@ export interface SceneOptions {
   names: NameStyle;
   keyLabels: boolean;
   colors: ColorStyle;
+  view: PianoView;
   hintFor: ((midi: number) => string | null) | null;
 }
+
+/** How steeply the camera looks down at the keys, in degrees, for each view. */
+const PITCH: Record<PianoView, number> = { angled: 60, above: 90 };
 
 interface Key {
   midi: number;
@@ -96,6 +100,10 @@ export class PianoScene {
   private pointers = new Map<number, number>();
   private raycaster = new THREE.Raycaster();
   private time = 0;
+  /** current camera pitch in degrees; eases toward the chosen view */
+  private pitch = 60;
+  /** the keys on show */
+  private shown = { lo: 48, hi: 72 };
 
   // particles
   private pGeo = new THREE.BufferGeometry();
@@ -107,6 +115,9 @@ export class PianoScene {
 
   constructor(canvas: HTMLCanvasElement, opts: SceneOptions) {
     this.opts = opts;
+    this.pitch = PITCH[opts.view];
+    // "up" on screen is always away from the player, which also works when looking straight down
+    this.camera.up.set(0, 0, -1);
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.05;
@@ -230,6 +241,15 @@ export class PianoScene {
       this.resize(this.w, this.h);
     }
     if (relabel) this.refreshLabels();
+  }
+
+  /** Ease the camera toward the chosen view (called every frame). */
+  private animateView(dt: number) {
+    const want = PITCH[this.opts.view];
+    if (this.pitch === want) return;
+    const step = (want - this.pitch) * (1 - Math.exp(-dt * 9));
+    this.pitch = Math.abs(want - this.pitch) < 0.05 ? want : this.pitch + step;
+    this.updateCamera();
   }
 
   private applyQuality() {
@@ -400,7 +420,14 @@ export class PianoScene {
       this.center = center;
       this.buildKeys(lo, hi);
     }
+    this.shown = { lo, hi };
 
+    this.updateCamera();
+  }
+
+  /** Place the camera for the current view and tell the note views where each key is on screen. */
+  private updateCamera() {
+    const { lo, hi } = this.shown;
     this.fitCamera(lo, hi);
     this.camera.updateMatrixWorld(true);
     const p0 = new THREE.Vector3(this.worldX(keyPos(lo)), 0, 0).project(this.camera);
@@ -418,7 +445,7 @@ export class PianoScene {
    */
   private fitCamera(lo: number, hi: number) {
     const half = (keyPos(hi) - keyPos(lo) + 1) / 2 + 0.25;
-    const pitch = THREE.MathUtils.degToRad(60);
+    const pitch = THREE.MathUtils.degToRad(this.pitch);
     const dir = new THREE.Vector3(0, Math.sin(pitch), Math.cos(pitch));
     const target = new THREE.Vector3();
     const v = new THREE.Vector3();
@@ -517,6 +544,7 @@ export class PianoScene {
 
   render(dt: number) {
     this.time += dt;
+    this.animateView(dt);
     const e = this.engine;
     const now = performance.now();
     this.keyTarget.clear();
@@ -531,7 +559,7 @@ export class PianoScene {
         if (end < beat - 0.01) continue;
         const color = noteColor(n.midi, n.hand, this.opts.colors);
         const active = n.start <= beat + 1e-6 && beat < end;
-        if (!active) continue;
+        if (!active || e.outsideLoop(n)) continue;
         const isAutoPlaying = e.status[n.id] === AUTO;
         const t = this.keyTarget.get(n.midi);
         const entry = { press: isAutoPlaying ? 1 : 0, color, glow: isAutoPlaying ? 0.55 : 0.3 };
@@ -579,7 +607,7 @@ export class PianoScene {
         continue;
       }
       rig.setOpacity(e.handActive(hand) ? 1 : 0.28);
-      this.drivers[hand].update(poseAt(e.plans[hand], Math.max(0, e.beat), e.spb()), dt, (k) => this.worldX(k), { waiting: e.waiting, time: this.time });
+      this.drivers[hand].update(poseAt(e.plans[hand], Math.max(e.startPoint, e.beat), e.spb()), dt, (k) => this.worldX(k), { waiting: e.waiting, time: this.time });
     }
 
     // particles
