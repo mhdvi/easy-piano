@@ -1,4 +1,4 @@
-import { memo, useMemo } from 'react';
+import { memo, useId, useMemo } from 'react';
 import type { Song } from '../music/types.ts';
 
 function hash(s: string): number {
@@ -19,7 +19,10 @@ function rand(seed: number) {
 
 /** Generative cover art: soft colour fields plus the real shape of the song's melody as a glowing ribbon. */
 export const SongArt = memo(function SongArt({ song, className }: { song: Song; className?: string }) {
-  const { blobs, path, dots, id } = useMemo(() => {
+  // Every picture needs its own gradient names: the same song can be on screen twice (featured
+  // card and shelf), and duplicate SVG ids make mobile browsers flicker or draw the wrong fill.
+  const id = 'art' + useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const { blobs, path, dots } = useMemo(() => {
     const r = rand(hash(song.id));
     const blobs = song.palette.map((c, i) => ({
       c,
@@ -47,7 +50,7 @@ export const SongArt = memo(function SongArt({ song, className }: { song: Song; 
         d += ` C${mx.toFixed(2)},${py.toFixed(2)} ${mx.toFixed(2)},${y.toFixed(2)} ${x.toFixed(2)},${y.toFixed(2)}`;
       }
     });
-    return { blobs, path: d, dots: pts, id: `a${hash(song.id).toString(36)}` };
+    return { blobs, path: d, dots: pts };
   }, [song]);
 
   return (

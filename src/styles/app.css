@@ -1189,14 +1189,19 @@ em {
   backdrop-filter: blur(8px);
   pointer-events: none;
 }
-.listening {
+.mic-meter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: 8px;
   color: #62e27a;
-  animation: blink 1.6s ease-in-out infinite;
 }
-@keyframes blink {
-  50% {
-    opacity: 0.45;
-  }
+/* a small bar that follows the microphone level */
+.mic-meter i {
+  width: 26px;
+  height: 6px;
+  border-radius: 3px;
+  background: linear-gradient(90deg, #62e27a calc(var(--lvl, 0) * 100%), rgba(255, 255, 255, 0.16) 0);
 }
 .streak-chip {
   position: absolute;
@@ -1685,9 +1690,16 @@ em {
   .card-shine {
     display: none;
   }
-  /* ten animated pictures inside a scrolling row are too much for a phone */
-  .card-art .art-blob {
+  /* nothing on the first screen redraws continuously on a phone: a still background,
+     still pictures, no film grain (an SVG filter repainted with everything behind it) */
+  .aurora span,
+  .art-blob,
+  .cta {
     animation: none;
+    will-change: auto;
+  }
+  .grain {
+    display: none;
   }
   .card-mood,
   .mode-badge,

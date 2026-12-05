@@ -36,6 +36,7 @@ export function Player({ song, onExit, onSwitchSong }: { song: Song; onExit: () 
   const notationRef = useRef<HTMLCanvasElement>(null);
   const glRef = useRef<HTMLCanvasElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
+  const micRef = useRef<HTMLSpanElement>(null);
   const sceneRef = useRef<PianoScene | null>(null);
   const mapRef = useRef<KeyMap | null>(null);
   const kbRef = useRef<KeyboardInput | null>(null);
@@ -166,6 +167,18 @@ export function Player({ song, onExit, onSwitchSong }: { song: Song; onExit: () 
         if (mic.active) {
           mic.expect = engine.listenFor();
           mic.update();
+          // live indicator: how loud the microphone hears things, and the last note it counted
+          const el = micRef.current;
+          if (el) {
+            el.style.setProperty('--lvl', mic.reading.level.toFixed(2));
+            const h = mic.lastHeard;
+            const names = settingsRef.current.names === 'none' ? 'letters' : settingsRef.current.names;
+            const txt = h && now - h.at < 1500 ? `heard ${noteLabel(h.midi, names)}` : 'listening';
+            if (el.dataset.t !== txt) {
+              el.dataset.t = txt;
+              el.lastChild!.textContent = txt;
+            }
+          }
         }
         scene.render(dt);
       } catch (err) {
@@ -408,7 +421,12 @@ export function Player({ song, onExit, onSwitchSong }: { song: Song; onExit: () 
             {settings.mode !== 'watch' && settings.hands !== 'both' && hasLeft && (
               <span style={{ color: HAND_COLORS[settings.hands === 'R' ? 'R' : 'L'] }}> · {settings.hands === 'R' ? 'Right hand' : 'Left hand'}</span>
             )}
-            {settings.listen && settings.mode !== 'watch' && <span className="listening"> · listening</span>}
+            {settings.listen && settings.mode !== 'watch' && (
+              <span className="mic-meter" ref={micRef} title="What the microphone hears">
+                <i />
+                <span>listening</span>
+              </span>
+            )}
           </div>
           <AnimatePresence>
             {streak >= 3 && settings.mode !== 'watch' && (

@@ -201,7 +201,12 @@ export class Engine {
   /** Keys the microphone should listen for right now. */
   listenFor(): number[] {
     if (this.mode === 'watch' || !this.playing) return [];
-    if (this.mode === 'wait') return this.expected().map((n) => n.midi);
+    if (this.mode === 'wait') {
+      // the next notes to play, even if the music has not reached them yet (people play early)
+      const g = this.nextTarget();
+      if (g === null) return [];
+      return this.song.notes.filter((n, i) => Math.abs(n.start - g) < 1e-6 && this.status[i] === PENDING && this.isUserNote(n)).map((n) => n.midi);
+    }
     const w = this.window() * 1.5;
     const out: number[] = [];
     this.song.notes.forEach((n, i) => {
@@ -316,7 +321,8 @@ export class Engine {
 
     if (this.mode === 'wait') {
       const g = this.nextTarget();
-      if (g === null || g - this.beat > 1) {
+      // keys pressed far ahead are mistakes; a real piano heard early is simply eager
+      if (g === null || (g - this.beat > 1 && source !== 'mic')) {
         this.flashWrong(midi);
         return;
       }

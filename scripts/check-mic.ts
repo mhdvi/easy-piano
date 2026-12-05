@@ -5,7 +5,6 @@ import { MicListener } from '../src/audio/mic.ts';
 
 const SR = 48000;
 const FFT = 8192;
-const FRAME = SR / 60;
 
 // ---------- a little piano ----------
 interface Strike {
@@ -91,6 +90,10 @@ class FakeAnalyser {
       out[i] = k >= 0 && k < this.sig.length ? this.sig[k] : 0;
     }
   }
+  fftSize = FFT;
+  smoothingTimeConstant = 0;
+  minDecibels = -120;
+  maxDecibels = 0;
   getFloatTimeDomainData(out: Float32Array) {
     this.window(out);
   }
@@ -118,10 +121,14 @@ interface Scenario {
   /** reports of these notes are false alarms */
   mustNotHear?: number[];
   noise?: number;
+  within?: number; // seconds allowed after the strike (default 0.25)
+  exactlyOnce?: boolean; // each expected note reported once, and nothing else
 }
 
 const melody = [60, 60, 67, 67, 69, 69, 67, 65, 65, 64, 64, 62, 62, 60];
 const twinkle: Strike[] = melody.map((m, i) => ({ midi: m, at: 0.4 + i * 0.5, vel: 0.35 + rand() * 0.6 }));
+
+const long: Strike[] = Array.from({ length: 4 }, (_, r) => melody.map((m, i) => ({ midi: m, at: 0.4 + (r * melody.length + i) * 0.5, vel: 0.5 + rand() * 0.4 }))).flat();
 
 const scenarios: Scenario[] = [
   {
@@ -190,6 +197,38 @@ const scenarios: Scenario[] = [
     mustNotHear: [72, 67],
   },
   {
+    name: 'played a little early (wait mode)',
+    strikes: [{ midi: 64, at: 0.5, vel: 0.6 }],
+    seconds: 1.5,
+    expect: (t) => (t > 0.8 ? [64] : []), // the app reaches the note 0.3 s after it was played
+    mustHear: [{ midi: 64, at: 0.5, vel: 0 }],
+    within: 0.45,
+  },
+  {
+    name: 'octave leap: next note is not heard too soon',
+    strikes: [
+      { midi: 60, at: 0.4, vel: 0.9 },
+      { midi: 72, at: 1.3, vel: 0.6 },
+    ],
+    seconds: 2,
+    expect: (t) => (t < 0.55 ? [60] : [72]),
+    mustHear: [
+      { midi: 60, at: 0.4, vel: 0 },
+      { midi: 72, at: 1.3, vel: 0 },
+    ],
+    exactlyOnce: true,
+  },
+  {
+    name: 'a long piece played non-stop (28 s)',
+    strikes: long,
+    seconds: 29,
+    expect: (t) => {
+      const next = long.find((s) => s.at + 0.2 > t);
+      return next ? [next.midi] : [];
+    },
+    mustHear: long,
+  },
+  {
     name: 'silence and room noise',
     strikes: [],
     seconds: 2,
@@ -201,44 +240,46 @@ const scenarios: Scenario[] = [
 ];
 
 let failures = 0;
-for (const sc of scenarios) {
-  const sig = render(sc.strikes, sc.seconds, sc.noise);
-  const an = new FakeAnalyser(sig);
-  const mic = new MicListener();
-  const m = mic as unknown as Record<string, unknown>;
-  // wire the listener to the stand-in (what start() does in the browser)
-  m.ctx = { sampleRate: SR, currentTime: 0 };
-  m.analyser = an;
-  m.binHz = SR / FFT;
-  m.bins = Math.ceil(5000 / (SR / FFT)) + 2;
-  m.spectra = Array.from({ length: 12 }, () => new Float32Array(m.bins as number));
-  mic.active = true;
-  const heard: { midi: number; t: number }[] = [];
-  mic.onNote = (midi) => heard.push({ midi, t: an.pos / SR });
-  const realNow = performance.now;
-  let t = 0;
-  performance.now = () => t * 1000;
-  for (an.pos = FFT; an.pos < sig.length; an.pos += FRAME) {
-    t = an.pos / SR;
-    mic.expect = sc.expect(t);
-    mic.update();
-  }
-  performance.now = realNow;
+for (const fps of [60, 30, 120]) {
+  console.log(`--- screen at ${fps} frames per second`);
+  const FRAME = Math.round(SR / fps);
+  for (const sc of scenarios) {
+    seed = 7;
+    const sig = render(sc.strikes, sc.seconds, sc.noise);
+    const an = new FakeAnalyser(sig);
+    const mic = new MicListener();
+    mic.attach(an as unknown as AnalyserNode, { sampleRate: SR, currentTime: 0, state: 'running' } as unknown as AudioContext);
+    const heard: { midi: number; t: number }[] = [];
+    mic.onNote = (midi) => heard.push({ midi, t: an.pos / SR });
+    const realNow = performance.now;
+    let t = 0;
+    performance.now = () => t * 1000;
+    for (an.pos = FFT; an.pos < sig.length; an.pos += FRAME) {
+      t = an.pos / SR;
+      mic.expect = sc.expect(t);
+      mic.update();
+    }
+    performance.now = realNow;
 
-  const missed = sc.mustHear.filter((s) => !heard.some((h) => (h.midi === s.midi || Math.abs(h.midi - s.midi) % 12 === 0) && h.t >= s.at && h.t < s.at + 0.25));
-  const late: number[] = [];
-  for (const s of sc.mustHear) {
-    const h = heard.find((x) => x.midi === s.midi && x.t >= s.at && x.t < s.at + 0.25);
-    if (h) late.push(h.t - s.at);
+    const within = sc.within ?? 0.25;
+    const matchOf = (s: Strike) => heard.find((h) => (h.midi === s.midi || Math.abs(h.midi - s.midi) % 12 === 0) && h.t >= s.at && h.t < s.at + within);
+    const missed = sc.mustHear.filter((s) => !matchOf(s));
+    const late: number[] = [];
+    for (const s of sc.mustHear) {
+      const h = matchOf(s);
+      if (h) late.push(h.t - s.at);
+    }
+    const falseAlarms = heard.filter((h) => sc.mustNotHear?.includes(h.midi));
+    const extra = sc.exactlyOnce ? heard.length - (sc.mustHear.length - missed.length) : 0;
+    const ok = missed.length === 0 && falseAlarms.length === 0 && extra === 0;
+    if (!ok) failures++;
+    const avg = late.length ? ` avg delay ${Math.round((late.reduce((a, b) => a + b, 0) / late.length) * 1000)} ms` : '';
+    console.log(
+      `${ok ? 'ok  ' : 'FAIL'} ${sc.name.padEnd(46)} heard ${sc.mustHear.length - missed.length}/${sc.mustHear.length}${avg}` +
+        (missed.length ? `  missed ${missed.map((s) => `${s.midi}@${s.at.toFixed(1)}`).join(' ')}` : '') +
+        (falseAlarms.length ? `  false ${falseAlarms.map((h) => `${h.midi}@${h.t.toFixed(2)}`).join(' ')}` : '') +
+        (extra ? `  extra reports: ${heard.map((h) => `${h.midi}@${h.t.toFixed(2)}`).join(' ')}` : ''),
+    );
   }
-  const falseAlarms = heard.filter((h) => sc.mustNotHear?.includes(h.midi));
-  const ok = missed.length === 0 && falseAlarms.length === 0;
-  if (!ok) failures++;
-  const avg = late.length ? ` avg delay ${Math.round((late.reduce((a, b) => a + b, 0) / late.length) * 1000)} ms` : '';
-  console.log(
-    `${ok ? 'ok  ' : 'FAIL'} ${sc.name.padEnd(46)} heard ${sc.mustHear.length - missed.length}/${sc.mustHear.length}${avg}` +
-      (missed.length ? `  missed ${missed.map((s) => `${s.midi}@${s.at.toFixed(1)}`).join(' ')}` : '') +
-      (falseAlarms.length ? `  false ${falseAlarms.map((h) => `${h.midi}@${h.t.toFixed(2)}`).join(' ')}` : ''),
-  );
 }
 if (failures) process.exitCode = 1;
