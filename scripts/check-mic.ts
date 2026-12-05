@@ -1,6 +1,6 @@
 // Feeds synthetic piano sounds (as a phone microphone would hear them: weak bass, room noise)
 // through the real microphone listener, with a stand-in for the browser's AnalyserNode.
-// Run: npm run test:mic
+// Run: npm run test:mic [--fps 60] [part of a scenario name]
 import { MicListener } from '../src/audio/mic.ts';
 
 const SR = 48000;
@@ -120,15 +120,33 @@ interface Scenario {
   mustHear: Strike[];
   /** reports of these notes are false alarms */
   mustNotHear?: number[];
+  /** reports of these notes from these times on are false alarms */
+  mustNotHearFrom?: { midi: number; from: number }[];
   noise?: number;
   within?: number; // seconds allowed after the strike (default 0.25)
   exactlyOnce?: boolean; // each expected note reported once, and nothing else
+  /** how many of mustHear may be missed (default none) */
+  allowMissed?: number;
 }
 
 const melody = [60, 60, 67, 67, 69, 69, 67, 65, 65, 64, 64, 62, 62, 60];
 const twinkle: Strike[] = melody.map((m, i) => ({ midi: m, at: 0.4 + i * 0.5, vel: 0.35 + rand() * 0.6 }));
 
 const long: Strike[] = Array.from({ length: 4 }, (_, r) => melody.map((m, i) => ({ midi: m, at: 0.4 + (r * melody.length + i) * 0.5, vel: 0.5 + rand() * 0.4 }))).flat();
+
+const softOverChord: Strike[] = [
+  { midi: 48, at: 0.3, vel: 0.95 },
+  { midi: 52, at: 0.3, vel: 0.95 },
+  { midi: 55, at: 0.3, vel: 0.95 },
+  ...[72, 74, 76, 77, 79].map((m, i) => ({ midi: m, at: 0.9 + i * 0.55, vel: 0.18 })),
+];
+// loud left-hand chords and right-hand fill every quarter second, a soft melody note every second
+const busyMelody: Strike[] = Array.from({ length: 19 }, (_, i) => ({ midi: [72, 74, 76, 77, 79, 77, 76, 74][i % 8], at: 1.13 + i, vel: 0.3 }));
+const busy: Strike[] = [
+  ...Array.from({ length: 80 }, (_, i) => ({ midi: [48, 55, 52, 55, 45, 52, 48, 52][i % 8], at: 0.3 + i * 0.25, vel: 0.85 })),
+  ...Array.from({ length: 20 }, (_, i) => ({ midi: [60, 59, 57, 59][i % 4], at: 0.42 + i, vel: 0.75 })),
+  ...busyMelody,
+];
 
 const scenarios: Scenario[] = [
   {
@@ -228,6 +246,64 @@ const scenarios: Scenario[] = [
     },
     mustHear: long,
   },
+  // ---- the pieces taken over from the recording note finder ----
+  {
+    // strikes found per frequency band, each against its own background: a soft note is a strike
+    // even while a loud chord rings and the room is noisy
+    name: 'soft melody over a ringing chord, noisy room',
+    strikes: softOverChord,
+    seconds: 4,
+    noise: 0.003,
+    expect: (t) => {
+      if (t < 0.6) return [48, 52, 55];
+      const next = softOverChord.find((s) => s.at + 0.2 > t);
+      return next ? [next.midi] : [];
+    },
+    mustHear: softOverChord,
+  },
+  {
+    // the background is the quiet moments of the last half minute, so it does not creep up to
+    // the music while it never stops; soft notes among loud ones still count
+    name: 'soft melody notes in non-stop loud playing (20 s)',
+    strikes: busy,
+    seconds: 21,
+    expect: (t) => {
+      const next = busyMelody.find((s) => s.at + 0.2 > t);
+      return next ? [next.midi] : [];
+    },
+    mustHear: busyMelody,
+    // (one soft C5 comes just after loud E3 and G3, whose harmonics cover it: the old listener
+    // missed 5 of these 19 notes at 60 frames a second, and 15 at 30)
+    allowMissed: 1,
+  },
+  {
+    // a higher note feeds some harmonics of a lower one (G4 is the 3rd harmonic of C3, C4 the
+    // 2nd): that is not the lower note played
+    name: 'a higher note is not taken for the low one awaited',
+    strikes: [
+      { midi: 67, at: 0.5, vel: 0.8 },
+      { midi: 60, at: 1.3, vel: 0.8 },
+      { midi: 64, at: 2.1, vel: 0.8 },
+    ],
+    seconds: 3,
+    expect: () => [48],
+    mustHear: [],
+    mustNotHear: [48],
+  },
+  {
+    // under the pedal the bass rings on; the melody feeding its harmonics is not it struck again
+    name: 'pedal: a ringing bass is not struck again by the melody',
+    strikes: [
+      { midi: 48, at: 0.3, vel: 0.8 },
+      { midi: 67, at: 1.1, vel: 0.7 },
+      { midi: 72, at: 1.7, vel: 0.7 },
+      { midi: 64, at: 2.3, vel: 0.7 },
+    ],
+    seconds: 3.2,
+    expect: () => [48],
+    mustHear: [{ midi: 48, at: 0.3, vel: 0 }],
+    mustNotHearFrom: [{ midi: 48, from: 0.9 }],
+  },
   {
     name: 'silence and room noise',
     strikes: [],
@@ -239,11 +315,16 @@ const scenarios: Scenario[] = [
   },
 ];
 
+// --fps N: one screen rate only; other words: only the scenarios whose name has them
+const fpsArg = process.argv.indexOf('--fps');
+const rates = fpsArg > 0 ? [Number(process.argv[fpsArg + 1])] : [60, 30, 120];
+const only = process.argv.slice(2).filter((a, i, all) => !a.startsWith('--') && all[i - 1] !== '--fps');
 let failures = 0;
-for (const fps of [60, 30, 120]) {
+for (const fps of rates) {
   console.log(`--- screen at ${fps} frames per second`);
   const FRAME = Math.round(SR / fps);
   for (const sc of scenarios) {
+    if (only.length && !only.some((o) => sc.name.includes(o))) continue;
     seed = 7;
     const sig = render(sc.strikes, sc.seconds, sc.noise);
     const an = new FakeAnalyser(sig);
@@ -269,9 +350,10 @@ for (const fps of [60, 30, 120]) {
       const h = matchOf(s);
       if (h) late.push(h.t - s.at);
     }
-    const falseAlarms = heard.filter((h) => sc.mustNotHear?.includes(h.midi));
+    if (process.argv.includes('--verbose')) console.log(`       reported: ${heard.map((h) => `${h.midi}@${h.t.toFixed(2)}`).join(' ')}`);
+    const falseAlarms = heard.filter((h) => sc.mustNotHear?.includes(h.midi) || sc.mustNotHearFrom?.some((f) => f.midi === h.midi && h.t >= f.from));
     const extra = sc.exactlyOnce ? heard.length - (sc.mustHear.length - missed.length) : 0;
-    const ok = missed.length === 0 && falseAlarms.length === 0 && extra === 0;
+    const ok = missed.length <= (sc.allowMissed ?? 0) && falseAlarms.length === 0 && extra === 0;
     if (!ok) failures++;
     const avg = late.length ? ` avg delay ${Math.round((late.reduce((a, b) => a + b, 0) / late.length) * 1000)} ms` : '';
     console.log(

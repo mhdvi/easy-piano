@@ -12,6 +12,17 @@ import { piano } from './piano.ts';
      low notes whose fundamental a phone microphone barely picks up.
   2. General (YIN pitch detection). Only used to notice a clearly different note, so a
      wrong key can be shown, and for the level meter in settings.
+
+  Three ideas come from the note finder for recordings (src/music/transcribe.ts):
+  - Strikes are found in quarter-tone bands of a short window, each band measured against its
+    own background and against its neighbours a moment before ("SuperFlux"): a soft note is a
+    strike even while loud notes ring or the room is noisy, and a note knows whether its own
+    bands were just struck.
+  - The background is the quietest moment of the last half minute (not of the last few
+    seconds), so it does not creep up to the music when it never stops.
+  - A note is not counted when all it gained lies on the harmonics of a higher note just struck
+    and its own harmonics did not grow (a bass ringing under the pedal, or the octave or fifth
+    above it played instead).
 */
 
 export interface MicReading {
@@ -29,6 +40,72 @@ const LOOK_BACK = 450; // ms: a note struck up to this long ago still counts onc
 const SETTLE = 90; // ms: the newest spectra still contain the strike itself
 const RISE = 1.9; // the note's harmonics must at least nearly double…
 const STAND_OUT = 1.45; // …and be clearly stronger than the keys a semitone either side
+const SHORT = 1024; // the short window for strikes (~21 ms)
+const STRIKE_WINDOW = 160; // ms: a strike of a note's own bands this recent backs up its rise
+
+/**
+ * The background level of something measured every frame: its quietest stretch of the last half
+ * minute. Every 100 ms block is summed up (by its lowest value, or its median), and the lowest
+ * block wins. Looking back that far, it does not creep up to the music when it never stops.
+ */
+class QuietLevel {
+  private cur: number[] = [];
+  private blockStart = -1;
+  private blocks: number[] = [];
+  value = 0;
+  private by: 'min' | 'median';
+  constructor(by: 'min' | 'median') {
+    this.by = by;
+  }
+  add(v: number, now: number) {
+    if (this.blockStart < 0) this.blockStart = now;
+    this.cur.push(v);
+    if (now - this.blockStart >= 100) {
+      this.cur.sort((a, b) => a - b);
+      this.blocks.push(this.by === 'min' ? this.cur[0] : this.cur[this.cur.length >> 1]);
+      if (this.blocks.length > 300) this.blocks.shift();
+      this.cur = [];
+      this.blockStart = now;
+      this.value = Math.min(...this.blocks);
+    } else if (!this.blocks.length) this.value = Math.min(...this.cur);
+  }
+}
+
+/** A small radix-2 FFT for the short window. */
+function fftInPlace(re: Float64Array, im: Float64Array) {
+  const n = re.length;
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; j & bit; bit >>= 1) j ^= bit;
+    j ^= bit;
+    if (i < j) {
+      [re[i], re[j]] = [re[j], re[i]];
+      [im[i], im[j]] = [im[j], im[i]];
+    }
+  }
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = (-2 * Math.PI) / len;
+    const wr0 = Math.cos(ang);
+    const wi0 = Math.sin(ang);
+    for (let i = 0; i < n; i += len) {
+      let wr = 1;
+      let wi = 0;
+      for (let k = 0; k < len / 2; k++) {
+        const a = i + k;
+        const b = a + len / 2;
+        const xr = re[b] * wr - im[b] * wi;
+        const xi = re[b] * wi + im[b] * wr;
+        re[b] = re[a] - xr;
+        im[b] = im[a] - xi;
+        re[a] += xr;
+        im[a] += xi;
+        const t = wr * wr0 - wi * wi0;
+        wi = wr * wi0 + wi * wr0;
+        wr = t;
+      }
+    }
+  }
+}
 
 export class MicListener {
   private ctx: AudioContext | null = null;
@@ -48,10 +125,20 @@ export class MicListener {
   private bins = 0;
   private binHz = 1;
   private floor = 0.002;
-  private blocks = new Float32Array(30).fill(Infinity);
-  private blockIdx = 0;
-  private blockId = -1;
+  private quiet = new QuietLevel('min');
   private prevRms = 0;
+  // strikes, band by band
+  private sre = new Float64Array(SHORT);
+  private sim = new Float64Array(SHORT);
+  private shortWin = Float64Array.from({ length: SHORT }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / SHORT));
+  private bandLo = new Int32Array(0);
+  private bandHi = new Int32Array(0);
+  private bandHz = new Float64Array(0);
+  private bandQuiet: QuietLevel[] = [];
+  private bandLevel: Float32Array[] = [];
+  private bandRise: Float32Array[] = [];
+  private fluxQuiet = new QuietLevel('median');
+  private flux = new Float32Array(HISTORY);
   private armed = true;
   private candidate: number | null = null;
   private candidateFrames = 0;
@@ -99,6 +186,25 @@ export class MicListener {
     this.binHz = ctx.sampleRate / FFT;
     this.bins = Math.min(FFT / 2, Math.ceil(MAX_HZ / this.binHz) + 2);
     this.spectra = Array.from({ length: HISTORY }, () => new Float32Array(this.bins));
+    // quarter-tone bands (each at least one bin of the short window), from 60 Hz up
+    const shortHz = ctx.sampleRate / SHORT;
+    const lo: number[] = [];
+    const hi: number[] = [];
+    for (let f = 60; f < MAX_HZ; f *= Math.pow(2, 1 / 24)) {
+      const a = Math.max(1, Math.round(f / shortHz));
+      const b = Math.max(a, Math.round((f * Math.pow(2, 1 / 24)) / shortHz) - 1);
+      if (lo.length && a <= hi[hi.length - 1]) continue;
+      lo.push(a);
+      hi.push(b);
+    }
+    this.bandLo = Int32Array.from(lo);
+    this.bandHi = Int32Array.from(hi);
+    this.bandHz = Float64Array.from(lo, (a, i) => ((a + hi[i] + 1) / 2) * shortHz);
+    this.bandQuiet = lo.map(() => new QuietLevel('median'));
+    this.bandLevel = Array.from({ length: HISTORY }, () => new Float32Array(lo.length));
+    this.bandRise = Array.from({ length: HISTORY }, () => new Float32Array(lo.length));
+    this.quiet = new QuietLevel('min');
+    this.fluxQuiet = new QuietLevel('median');
     this.times.fill(-1e9);
     this.frames = 0;
     this.active = true;
@@ -130,17 +236,10 @@ export class MicListener {
     let sum = 0;
     for (let i = n - 1024; i < n; i++) sum += this.time[i] * this.time[i];
     const rms = Math.sqrt(sum / 1024);
-    // Background noise = the quietest moment of the last ~3 s (in 100 ms blocks). It must
-    // never creep up toward the music itself, or notes stop being heard during long playing.
-    const block = Math.floor(now / 100);
-    if (block !== this.blockId) {
-      this.blockId = block;
-      this.blockIdx = (this.blockIdx + 1) % this.blocks.length;
-      this.blocks[this.blockIdx] = rms;
-    } else this.blocks[this.blockIdx] = Math.min(this.blocks[this.blockIdx], rms);
-    let quiet = Infinity;
-    for (const b of this.blocks) quiet = Math.min(quiet, b);
-    this.floor = Math.max(0.0003, Number.isFinite(quiet) ? quiet : rms);
+    // Background noise: the quiet moments of the last half minute. It must never creep up
+    // toward the music itself, or notes stop being heard during long playing.
+    this.quiet.add(rms, now);
+    this.floor = Math.max(0.0003, this.quiet.value || rms);
     // quiet rooms and phone microphones give small levels: keep the gate low
     const gate = Math.max(this.floor * 2, 0.0008 + (1 - this.sensitivity) * 0.006);
     const level = Math.min(1, rms * 10);
@@ -166,6 +265,7 @@ export class MicListener {
     const spec = this.spectra[this.head];
     for (let i = 0; i < this.bins; i++) spec[i] = Math.pow(10, this.db[i] / 20); // magnitude
     this.frames++;
+    this.strikes(now);
 
     // ---- 1. targeted: the notes we are waiting for ----
     let heard: number | null = null;
@@ -186,13 +286,16 @@ export class MicListener {
         }
         if (before === Infinity) continue;
         const s = this.score(m, 0);
-        if (this.explainedByLowerNote(m, from, now)) continue;
         const side = Math.max(this.score(m - 1, 0), this.score(m + 1, 0));
-        // a clear jump in loudness (a key strike) backs up a smaller rise, e.g. a soft repeat
-        let rise = (onset ? 1.3 : RISE) - this.sensitivity * 0.4;
         // our own speaker just played the octave below: its harmonics land on this note
-        if (this.recentlyOurs(m - 12)) rise *= 1.6;
-        if (s > before * rise + 1e-6 && s > side * STAND_OUT) {
+        const ours = this.recentlyOurs(m - 12) ? 1.6 : 1;
+        // a strike (of the note's own bands, or a clear jump in loudness) backs up a smaller
+        // rise, e.g. a soft repeat, or a soft note among loud ones
+        const rose =
+          s > before * (RISE - this.sensitivity * 0.4) * ours + 1e-6 ||
+          (s > before * (1.3 - this.sensitivity * 0.4) * ours + 1e-6 && (onset || this.struck(m, from, now)));
+        // (the harmonic checks last: they take the most work)
+        if (rose && s > side * STAND_OUT && !this.explainedByLowerNote(m, from, now) && !this.fedByHigherNote(m, from, now)) {
           this.lastHit.set(m, now);
           this.lastEmit = now;
           this.lastHeard = { midi: m, at: now };
@@ -260,6 +363,9 @@ export class MicListener {
    */
   private explainedByLowerNote(m: number, from: number, now: number): boolean {
     const mine = this.score(m, 0, 0, true);
+    // (the harmonics where other notes awaited with it, and just struck, sound say nothing: in
+    // a chord they grow anyway)
+    const others = this.expect.filter((o) => o !== m && this.struck(o, from, now));
     for (const [d, ratio] of [
       [12, 2],
       [19, 3],
@@ -267,18 +373,182 @@ export class MicListener {
     ]) {
       const sub = m - d;
       if (this.expect.includes(sub)) continue; // both expected: let both count
-      const odd = this.score(sub, 0, ratio, true);
+      // the lower note must really have been struck: its own bands (not those it shares with
+      // this note) rose. (Since a little before `from`: the long spectrum still holds a strike
+      // that long after it.)
+      if (!this.struck(sub, from - 200, now, ratio, Infinity)) continue;
+      const odd = this.score(sub, 0, ratio, true, others);
       if (odd < mine * 0.5) continue;
       let before = Infinity;
       for (let k = 1; k < HISTORY; k++) {
         const t = this.times[(this.head - k + HISTORY) % HISTORY];
         if (t > now - SETTLE) continue;
         if (t < from) break;
-        before = Math.min(before, this.score(sub, k, ratio, true));
+        before = Math.min(before, this.score(sub, k, ratio, true, others));
       }
-      if (before !== Infinity && odd > before * 1.6) return true;
+      if (before === Infinity || odd <= before * 1.6) continue;
+      // The lower note was struck. Was this one played as well? Then the harmonics they share
+      // grew clearly more than the lower note's harmonics either side of them (measured on many
+      // synthetic pianos for the recording note finder: the middle of the first three).
+      const fs = midiToFreq(sub);
+      const at = (h: number) => fs * h * Math.sqrt(1 + 0.0004 * h * h);
+      const excess: number[] = [];
+      for (let k = 1; k <= 3; k++) {
+        const h = k * ratio;
+        if (at(h + 1) > MAX_HZ) break;
+        if (at(h - 1) * 0.0595 < 2.2 * this.binHz) continue;
+        const side = (this.gainAt(at(h - 1), from, now) + this.gainAt(at(h + 1), from, now)) / 2;
+        excess.push(this.gainAt(at(h), from, now) / Math.max(side, 1e-9));
+      }
+      excess.sort((a, b) => a - b);
+      if (excess.length && excess[(excess.length - 1) >> 1] >= 1.5) continue;
+      return true;
     }
     return false;
+  }
+
+  /**
+   * The short window, band by band: each band's level against its own background (log), and
+   * how much it rose above itself and its neighbours about 40 ms before.
+   */
+  private strikes(now: number) {
+    const NB = this.bandLo.length;
+    const n = this.time.length;
+    for (let i = 0; i < SHORT; i++) {
+      this.sre[i] = this.time[n - SHORT + i] * this.shortWin[i];
+      this.sim[i] = 0;
+    }
+    fftInPlace(this.sre, this.sim);
+    const level = this.bandLevel[this.head];
+    for (let b = 0; b < NB; b++) {
+      let m = 0;
+      for (let i = this.bandLo[b]; i <= this.bandHi[b]; i++) m = Math.max(m, this.sre[i] * this.sre[i] + this.sim[i] * this.sim[i]);
+      const mag = Math.sqrt(m);
+      const q = this.bandQuiet[b];
+      q.add(mag, now);
+      level[b] = Math.log1p(mag / (2 * (q.value + 1e-7)));
+    }
+    // the frame closest to 40 ms before (at any screen rate)
+    let ref = -1;
+    let best = Infinity;
+    for (let k = 1; k < HISTORY; k++) {
+      const i = (this.head - k + HISTORY) % HISTORY;
+      const d = Math.abs(now - this.times[i] - 40);
+      if (d < best) {
+        best = d;
+        ref = i;
+      }
+      if (now - this.times[i] > 80) break;
+    }
+    const rise = this.bandRise[this.head];
+    let flux = 0;
+    for (let b = 0; b < NB; b++) {
+      if (ref < 0 || best > 30) {
+        rise[b] = 0;
+        continue;
+      }
+      const r = this.bandLevel[ref];
+      const before = Math.max(r[b], b > 0 ? r[b - 1] : 0, b < NB - 1 ? r[b + 1] : 0);
+      rise[b] = Math.max(0, level[b] - before);
+      flux += rise[b];
+    }
+    this.flux[this.head] = flux;
+    this.fluxQuiet.add(flux, now);
+  }
+
+  /**
+   * Were the note's own bands just struck (since `from`, within the last `within` ms)? A strike
+   * of the whole sound (well above its background), in which most bands of the note's first
+   * harmonics (but every `skipEvery`-th) rose clearly.
+   */
+  private struck(midi: number, from: number, now: number, skipEvery = 0, within = STRIKE_WINDOW): boolean {
+    const f0 = midiToFreq(midi);
+    const bands: number[] = [];
+    const shortHz = this.ctx ? this.ctx.sampleRate / SHORT : 47;
+    for (let h = 1; h <= 12 && bands.length < 4; h++) {
+      if (skipEvery && h % skipEvery === 0) continue; // (harmonics shared with the note above)
+      const f = f0 * h * Math.sqrt(1 + 0.0004 * h * h);
+      // (only where the short window tells this key from the next: its bands are wide below)
+      if (f * 0.0595 < shortHz * 0.85) continue;
+      if (f > MAX_HZ) break;
+      let b = 0;
+      while (b < this.bandHz.length - 1 && Math.abs(this.bandHz[b + 1] - f) < Math.abs(this.bandHz[b] - f)) b++;
+      if (!bands.includes(b)) bands.push(b);
+    }
+    if (!bands.length) return false;
+    const need = Math.max(3, this.fluxQuiet.value * 4.5);
+    for (let k = 0; k < HISTORY; k++) {
+      const i = (this.head - k + HISTORY) % HISTORY;
+      const t = this.times[i];
+      if (t < from || now - t > within) break;
+      if (this.flux[i] < need) continue;
+      const r = this.bandRise[i];
+      // (most of them: one may already hold another note's sound, and not rise)
+      let up = 0;
+      for (const b of bands) if (r[b] > 0.4) up++;
+      if (up >= Math.ceil(bands.length * 0.75)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Is the rise at `midi` only a higher note just struck, feeding some of its harmonics (that
+   * note is its 2nd to 6th harmonic: an octave, an octave and a fifth, two octaves…)? Then
+   * everything `midi` gained lies on that note's harmonics, and its own harmonics did not grow:
+   * it was not played (it may be ringing under the pedal, or not sounding at all).
+   */
+  private fedByHigherNote(midi: number, from: number, now: number): boolean {
+    const f0 = midiToFreq(midi);
+    const gain: number[] = [];
+    let top = 0;
+    for (let h = 1; h <= 8; h++) {
+      const f = f0 * h * Math.sqrt(1 + 0.0004 * h * h);
+      if (f > MAX_HZ) break;
+      // (harmonics too low for a microphone, or too close to the next key's to tell apart)
+      if (f < 100 || f * 0.0595 < 2.2 * this.binHz) {
+        gain.push(NaN);
+        continue;
+      }
+      const g = this.gainAt(f, from, now);
+      gain.push(g);
+      top = Math.max(top, g);
+    }
+    if (top <= 0) return false;
+    for (let hn = 2; hn <= 6; hn++) {
+      if (gain.length < hn || !(gain[hn - 1] >= top * 0.5)) continue; // the higher note's own sound must be a big part
+      let own = 0;
+      let counted = 0;
+      gain.forEach((g, i) => {
+        if (Number.isNaN(g) || (i + 1) % hn === 0) return;
+        own = Math.max(own, g);
+        counted++;
+      });
+      if (counted && own < top * 0.12) return true;
+    }
+    return false;
+  }
+
+  /** How much the sound at frequency f grew: now, against its quietest since `from`. */
+  private gainAt(f: number, from: number, now: number): number {
+    let before = Infinity;
+    for (let k = 1; k < HISTORY; k++) {
+      const t = this.times[(this.head - k + HISTORY) % HISTORY];
+      if (t > now - SETTLE) continue;
+      if (t < from) break;
+      before = Math.min(before, this.peak(f, k));
+    }
+    return before === Infinity ? 0 : Math.max(0, this.peak(f, 0) - before);
+  }
+
+  /** The strongest bin within a third of a semitone of frequency f, `ago` frames back. */
+  private peak(f: number, ago: number): number {
+    const spec = this.spectra[(this.head - ago + HISTORY) % HISTORY];
+    const semitone = f * 0.0595;
+    const lo = Math.max(1, Math.floor((f - semitone * 0.4) / this.binHz));
+    const hi = Math.min(this.bins - 1, Math.ceil((f + semitone * 0.4) / this.binHz));
+    let p = 0;
+    for (let b = lo; b <= hi; b++) if (spec[b] > p) p = spec[b];
+    return p;
   }
 
   /** Did our own speakers just play this note (the other hand, a demo)? */
@@ -292,7 +562,7 @@ export class MicListener {
    * harmonics. Only harmonics far enough from the neighbouring keys' to tell apart are used,
    * which also skips the weak low fundamentals phone microphones cannot hear.
    */
-  private score(midi: number, ago: number, skipEvery = 0, second = false): number {
+  private score(midi: number, ago: number, skipEvery = 0, second = false, avoid: number[] = []): number {
     const spec = this.spectra[(this.head - ago + HISTORY) % HISTORY];
     const f0 = midiToFreq(midi);
     let s = 0;
@@ -305,6 +575,8 @@ export class MicListener {
       if (f > MAX_HZ) break;
       const semitone = f * 0.0595;
       if (semitone < 2.2 * this.binHz) continue; // cannot be told apart from the next key
+      // (where another note just struck sounds; its sound spreads about a semitone in this spectrum)
+      if (avoid.some((o) => [1, 2, 3, 4].some((k) => Math.abs(12 * Math.log2((midiToFreq(o) * k) / f)) < 1))) continue;
       const lo = Math.max(1, Math.floor((f - semitone * 0.4) / this.binHz));
       const hi = Math.min(this.bins - 1, Math.ceil((f + semitone * 0.4) / this.binHz));
       let peak = 0;

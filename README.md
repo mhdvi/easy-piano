@@ -13,7 +13,7 @@ npm run build        # production build in dist/ (works offline once installed)
 npm run preview      # serve the production build
 npm run test:songs   # check every song: bar lengths, hands, ranges (add --fingers <song-id|all>)
 npm run test:hands   # play every song through the 3D hand rig (no rendering): fingertips on their keys, relaxed resting fingers (add --verbose)
-npm run test:mic     # feed synthetic piano sounds through the microphone listener: melodies, soft playing, bass, chords, false alarms
+npm run test:mic     # feed synthetic piano sounds through the microphone listener: melodies, soft playing, bass, chords, non-stop playing, pedal, false alarms
 npm run test:loop    # practise looped parts of every song: never stuck, only the part is scored, speeds up only after clean rounds
 npm run test:midi    # read MIDI files made in the test (pop arrangement, one-track file, piano piece), convert them and play them through the hand rig
 npm run test:transcribe  # find the notes in synthetic piano recordings: melodies, runs, chords, octaves, pedal, noise (add --verbose, --seed N, a case name)
