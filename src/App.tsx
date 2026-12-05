@@ -7,6 +7,7 @@ import { SettingsPanel } from './components/SettingsPanel.tsx';
 import type { Song } from './music/types.ts';
 import { getSong } from './songs/index.ts';
 import { useSettings } from './state/store.ts';
+import { keepScreenOn } from './wakeLock.ts';
 
 // Handy for testing: ?quality=battery|balanced|high
 const q = new URLSearchParams(location.search).get('quality');
@@ -25,6 +26,8 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const welcomed = useSettings((s) => s.welcomed) || /[?&](skipintro|song=)/.test(location.search);
   const [loaded, setLoaded] = useState(0);
+  const keepAwake = useSettings((s) => s.keepAwake);
+  useEffect(() => keepScreenOn(keepAwake), [keepAwake]);
 
   // Audio can only start after a user gesture; load the piano on the first touch anywhere.
   useEffect(() => {

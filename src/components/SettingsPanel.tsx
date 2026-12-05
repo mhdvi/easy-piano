@@ -223,6 +223,7 @@ export function SettingsPanel({ onClose, inPlayer, midiDevices }: { onClose: () 
                 ]}
               />
             </div>
+            <Toggle checked={s.keepAwake} onChange={(v) => s.set({ keepAwake: v })} label="Keep the screen on" hint="So it does not go dark while you play" />
           </Section>
           {!inPlayer && <p className="drawer-foot">Easy Piano · made for people who just want to play.</p>}
         </div>

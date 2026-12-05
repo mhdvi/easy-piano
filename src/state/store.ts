@@ -29,6 +29,8 @@ export interface Settings {
   hands: HandsChoice;
   speed: number;
   autoSpeedUp: boolean;
+  /** stop the screen from dimming while the app is open */
+  keepAwake: boolean;
   welcomed: boolean;
 }
 
@@ -56,6 +58,7 @@ export const useSettings = create<Settings & { set: (p: Partial<Settings>) => vo
       hands: 'both',
       speed: 0.75,
       autoSpeedUp: false,
+      keepAwake: true,
       welcomed: false,
       set: (p) => set(p),
     }),
