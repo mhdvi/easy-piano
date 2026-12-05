@@ -1,9 +1,11 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import type { Hand } from '../music/types.ts';
+import { handGeometry, skinMaterial, type HandSkinData } from './handSkin.ts';
 
 /*
-  A procedurally built, rigged hand.
+  A rigged hand. It is drawn with the realistic MakeHuman skin (handSkin.ts) once that has loaded,
+  and with simple built-in shapes until then or if it cannot load.
 
   Bones: wrist (root) → palm
                       → thumb:  CMC joint (base of the palm) → metacarpal → MCP → proximal → IP → distal
@@ -11,8 +13,10 @@ import type { Hand } from '../music/types.ts';
 
   The thumb's metacarpal is a real, moving bone that starts near the wrist, so the thumb
   can swing down and across to reach its key the way a real one does.
-  Each chain is posed every frame by a small inverse-kinematics solve (one yaw angle plus
-  two bend parameters with natural joint coupling) so the fingertip lands on its key.
+  Each chain has its own frame, tilted so the finger bends in its natural plane (the thumb's is
+  turned well toward the palm), and is posed every frame by a small inverse-kinematics solve
+  (one yaw angle plus two bend parameters with natural joint coupling) so the fingertip lands
+  on its key.
 
   Units: 1 = one white key width (~23.5 mm). Local −z points from the wrist to the fingertips,
   +y is the back of the hand.
@@ -20,6 +24,8 @@ import type { Hand } from '../music/types.ts';
 
 interface ChainSpec {
   pos: [number, number, number]; // base joint position for the right hand
+  /** orientation of the chain's own frame (quaternion x, y, z, w, right hand): the finger bends in its y-z plane */
+  frame: [number, number, number, number];
   lens: [number, number, number];
   radii: [number, number, number, number]; // at the base, both inner joints and the tip
   /** bend of the last joint relative to the middle joint */
@@ -28,29 +34,37 @@ interface ChainSpec {
   mRange: [number, number];
   cRange: [number, number];
   maxYaw: number;
-  /** spin of the visual meshes around the bone axis (the thumb nail faces sideways) */
+  /** spin of the simple fallback meshes around the bone axis (the thumb nail faces sideways) */
   twist: number;
   /** rest yaw (radians, right hand) used as the starting guess */
   restYaw: number;
+  /** joint angles (yaw, m, middle bend, last bend) at which the realistic skin was modelled */
+  bind: [number, number, number, number];
 }
 
+/*
+  Joint positions, lengths and frames come from the MakeHuman hand (CC0) at real size against
+  23.5 mm keys, measured by tools/hand/export_hand.py (see tools/hand/hand-rig.json).
+*/
 const SPECS: ChainSpec[] = [
-  // thumb: metacarpal starts low on the thumb side of the palm, near the wrist
+  // thumb: its frame follows the plane it curls in, tilted toward the palm
   {
-    pos: [-1.24, -0.42, -1.0],
-    lens: [2.05, 1.45, 1.1],
-    radii: [0.52, 0.41, 0.37, 0.33],
-    curlRatio: 0.75,
-    mRange: [-0.45, 1.25],
+    pos: [-1.2493, -0.1325, -0.2324],
+    frame: [0.17975, 0.55207, 0.72946, 0.36165],
+    lens: [1.4152, 1.6641, 1.0967],
+    radii: [0.5, 0.4, 0.36, 0.32],
+    curlRatio: 0.6,
+    mRange: [-0.6, 1.2],
     cRange: [0.0, 1.3],
-    maxYaw: 1.25,
-    twist: 1.0, // the thumb nail faces outward, away from the fingers
-    restYaw: 0.25,
+    maxYaw: 1.1,
+    twist: 1.0,
+    restYaw: 0,
+    bind: [0, 0, 0.373, 0.2245],
   },
-  { pos: [-1.1, 0.02, -3.12], lens: [1.55, 0.95, 0.75], radii: [0.34, 0.31, 0.29, 0.27], curlRatio: 0.78, mRange: [-0.3, 1.45], cRange: [0.15, 1.5], maxYaw: 0.55, twist: 0, restYaw: 0.05 },
-  { pos: [-0.36, 0.05, -3.3], lens: [1.75, 1.08, 0.8], radii: [0.35, 0.32, 0.3, 0.28], curlRatio: 0.78, mRange: [-0.3, 1.45], cRange: [0.15, 1.5], maxYaw: 0.42, twist: 0, restYaw: 0 },
-  { pos: [0.39, 0.02, -3.16], lens: [1.65, 1.02, 0.78], radii: [0.33, 0.3, 0.285, 0.265], curlRatio: 0.78, mRange: [-0.3, 1.45], cRange: [0.15, 1.5], maxYaw: 0.5, twist: 0, restYaw: -0.04 },
-  { pos: [1.08, -0.06, -2.82], lens: [1.3, 0.78, 0.66], radii: [0.29, 0.27, 0.25, 0.23], curlRatio: 0.78, mRange: [-0.3, 1.45], cRange: [0.15, 1.5], maxYaw: 0.8, twist: 0.15, restYaw: -0.12 },
+  { pos: [-1.5693, -0.1119, -3.2476], frame: [0.00751, 0.12656, 0.05941, 0.99015], lens: [1.1868, 1.0605, 0.9744], radii: [0.36, 0.33, 0.3, 0.28], curlRatio: 0.78, mRange: [-0.3, 1.45], cRange: [0.15, 1.5], maxYaw: 0.55, twist: 0, restYaw: 0, bind: [0.0042, 0.2593, 0.2176, 0.1293] },
+  { pos: [-0.3743, 0.1053, -3.2986], frame: [0.00372, -0.05129, -0.07757, 0.99566], lens: [1.5535, 1.268, 0.9143], radii: [0.37, 0.34, 0.31, 0.29], curlRatio: 0.78, mRange: [-0.3, 1.45], cRange: [0.15, 1.5], maxYaw: 0.42, twist: 0, restYaw: 0, bind: [-0.0103, 0.3232, 0.1124, 0.1242] },
+  { pos: [0.5333, 0.1184, -3.1079], frame: [0.00451, -0.123, -0.03782, 0.99168], lens: [1.3647, 1.1392, 0.9781], radii: [0.35, 0.32, 0.3, 0.28], curlRatio: 0.78, mRange: [-0.3, 1.45], cRange: [0.15, 1.5], maxYaw: 0.5, twist: 0, restYaw: 0, bind: [-0.0149, 0.2838, 0.1356, 0.1048] },
+  { pos: [1.4103, -0.1119, -2.746], frame: [0.0258, -0.22543, -0.11124, 0.96754], lens: [0.9789, 0.7168, 0.6743], radii: [0.3, 0.28, 0.26, 0.24], curlRatio: 0.78, mRange: [-0.3, 1.45], cRange: [0.15, 1.5], maxYaw: 0.8, twist: 0.15, restYaw: 0, bind: [-0.0006, 0.3767, 0.1691, -0.0223] },
 ];
 
 export interface FingerTarget {
@@ -102,6 +116,11 @@ export class HandRig {
   private skin: THREE.MeshPhysicalMaterial;
   private armMat: THREE.MeshPhysicalMaterial;
   private nails: THREE.MeshPhysicalMaterial[] = [];
+  /** the simple built-in hand shapes, hidden once the realistic skin is on */
+  private simple: THREE.Object3D[] = [];
+  private real: THREE.SkinnedMesh | null = null;
+  /** glow of each bone of the realistic skin (0 = the hand itself) */
+  private glow = new Float32Array(16);
   private color: THREE.Color;
   private opacity = 1;
   private mx: number;
@@ -174,6 +193,9 @@ export class HandRig {
       const mat = this.skin.clone();
       const frame = new THREE.Group();
       frame.position.set(spec.pos[0] * mx, spec.pos[1], spec.pos[2]);
+      // mirrored for the left hand: a reflection in x flips the y and z parts of the rotation
+      const [qx, qy, qz, qw] = spec.frame;
+      frame.quaternion.set(qx, qy * mx, qz * mx, qw);
       this.root.add(frame);
 
       const j0 = new THREE.Group();
@@ -220,6 +242,41 @@ export class HandRig {
 
       this.chains.push({ spec, frame, joints: [j0, j1, j2], tip, mat, m: 0.6, c: 0.7, yaw: spec.restYaw * mx });
     });
+    this.root.traverse((o) => (o as THREE.Mesh).isMesh && this.simple.push(o));
+  }
+
+  /**
+   * Dress the hand in the realistic skin. It is bound to the same joints the simple hand moves,
+   * in the pose it was modelled in, so everything else (solving, tests) is unchanged.
+   */
+  useSkin(data: HandSkinData) {
+    if (this.real) return;
+    const mx = this.mx;
+    const mesh = new THREE.SkinnedMesh(handGeometry(data, mx < 0), skinMaterial(this.color, this.glow));
+    mesh.castShadow = true;
+    mesh.frustumCulled = false; // the bounds move with the bones
+    // bind with the hand at the origin and every joint at its modelled angle
+    const saved = { pos: this.root.position.clone(), rot: this.root.rotation.clone(), joints: this.chains.map((c) => c.joints.map((j) => j.rotation.clone())) };
+    this.root.position.set(0, 0, 0);
+    this.root.rotation.set(0, 0, 0);
+    for (const ch of this.chains) {
+      const [yaw, m, b1, b2] = ch.spec.bind;
+      const [j0, j1, j2] = ch.joints;
+      j0.rotation.set(-m, yaw * mx, 0);
+      j1.rotation.set(-b1, 0, 0);
+      j2.rotation.set(-b2, 0, 0);
+    }
+    this.root.add(mesh);
+    this.root.updateMatrixWorld(true);
+    const bones = [this.root, ...this.chains.flatMap((c) => c.joints)] as unknown as THREE.Bone[];
+    mesh.bind(new THREE.Skeleton(bones));
+    this.root.position.copy(saved.pos);
+    this.root.rotation.copy(saved.rot);
+    this.chains.forEach((c, i) => c.joints.forEach((j, k) => j.rotation.copy(saved.joints[i][k])));
+    this.root.updateMatrixWorld(true);
+    for (const o of this.simple) o.visible = false;
+    (mesh.material as THREE.Material).opacity = this.opacity;
+    this.real = mesh;
   }
 
   setOpacity(o: number) {
@@ -229,6 +286,7 @@ export class HandRig {
     this.armMat.opacity = o;
     for (const c of this.chains) c.mat.opacity = o;
     for (const n of this.nails) n.opacity = o;
+    if (this.real) (this.real.material as THREE.Material).opacity = o;
     this.root.visible = o > 0.01;
   }
 
@@ -322,6 +380,11 @@ export class HandRig {
       const k = 1 - Math.exp(-dt * 18);
       const target = 0.04 + t.glow * 0.9;
       ch.mat.emissiveIntensity += (target - ch.mat.emissiveIntensity) * k;
+      // the realistic skin glows a little softer, and most at the fingertip
+      const g = (ch.mat.emissiveIntensity - 0.04) * 0.55;
+      this.glow[1 + 3 * i] = g * 0.35;
+      this.glow[2 + 3 * i] = g * 0.7;
+      this.glow[3 + 3 * i] = g;
     });
     if (errors) {
       this.root.updateMatrixWorld(true);
@@ -337,12 +400,30 @@ export class HandRig {
     return this.chains[i].frame.getWorldPosition(out);
   }
 
+  /** Limits of a chain's knuckle bend (m) and curl (c). */
+  limits(i: number): { m: [number, number]; c: [number, number] } {
+    const s = this.chains[i].spec;
+    return { m: s.mRange, c: s.cRange };
+  }
+
+  /**
+   * World position the fingertip of chain i would have with knuckle bend m and curl c, pointing
+   * straight ahead in its own frame (call after placing `root` and updating its matrix).
+   */
+  tipAt(i: number, m: number, c: number, out: THREE.Vector3): THREE.Vector3 {
+    const ch = this.chains[i];
+    const [fwd, down] = this.fk(ch, m, c);
+    const yaw = ch.spec.restYaw * this.mx;
+    return ch.frame.localToWorld(out.set(-Math.sin(yaw) * fwd, -down, -Math.cos(yaw) * fwd));
+  }
+
   /** Current knuckle bend (m, negative = bent backwards) and curl (c) of each chain, for tests. */
   bends(): { m: number; c: number }[] {
     return this.chains.map((ch) => ({ m: ch.m, c: ch.c }));
   }
 
   dispose() {
+    this.real?.skeleton.dispose();
     this.root.traverse((o) => {
       const mesh = o as THREE.Mesh;
       if (mesh.geometry) mesh.geometry.dispose();

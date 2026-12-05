@@ -12,6 +12,7 @@ import type { ColorStyle, PianoView, Quality } from '../state/store.ts';
 
 import { BLACK_LEN, BLACK_TOP, BLACK_W, PRESS_ANGLE_BLACK, PRESS_ANGLE_WHITE, WHITE_H, WHITE_LAND_Z, WHITE_LEN } from './dims.ts';
 import { HandDriver } from './HandDriver.ts';
+import { loadHandSkin } from './handSkin.ts';
 
 export interface KeyMap {
   /** screen x (CSS px, relative to canvas) = a * keyPos + b, measured at the back edge of the keys */
@@ -100,6 +101,7 @@ export class PianoScene {
   private pointers = new Map<number, number>();
   private raycaster = new THREE.Raycaster();
   private time = 0;
+  private disposed = false;
   /** current camera pitch in degrees; eases toward the chosen view */
   private pitch = 60;
   /** the keys on show */
@@ -153,6 +155,12 @@ export class PianoScene {
     this.hands = { R: new HandRig('R', HAND_COLORS.R), L: new HandRig('L', HAND_COLORS.L) };
     this.drivers = { R: new HandDriver(this.hands.R), L: new HandDriver(this.hands.L) };
     this.scene.add(this.hands.R.root, this.hands.L.root);
+    // the realistic hands arrive a moment later; until then (or without them) the simple ones show
+    void loadHandSkin().then((skin) => {
+      if (!skin || this.disposed) return;
+      this.hands.R.useSkin(skin);
+      this.hands.L.useSkin(skin);
+    });
 
     this.setupParticles();
     this.applyQuality();
@@ -627,6 +635,7 @@ export class PianoScene {
   }
 
   dispose() {
+    this.disposed = true;
     const c = this.renderer.domElement;
     c.removeEventListener('pointerdown', this.onPointerDown);
     c.removeEventListener('pointermove', this.onPointerMove);

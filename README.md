@@ -38,7 +38,8 @@ Microphone and MIDI need a secure origin: `localhost` or HTTPS.
 | `src/music/fingering.ts` | Picks comfortable fingers for every note (small dynamic programme) |
 | `src/music/handPlan.ts` | Turns fingering into smooth hand + finger motion over time |
 | `src/engine/engine.ts` | Playback, waiting, scoring, loops |
-| `src/three/` | 3D keyboard, procedural rigged hands (IK per finger), particles |
+| `src/three/` | 3D keyboard, rigged hands (IK per finger) with a realistic skin, particles |
+| `tools/hand/` | How the realistic hand is made from the MakeHuman hand in Blender (see its README) |
 | `src/notation/` | The three 2D note views (canvas) |
 | `src/audio/` | Sampled piano (Salamander Grand, CC-BY) and microphone pitch detection |
 
@@ -52,3 +53,4 @@ Handy URL parameters: `?song=<id>`, `&mode=watch|wait|flow`, `&view=falling|card
 ## Credits
 
 Piano samples: Salamander Grand Piano by Alexander Holm, CC-BY 3.0. All songs are public domain.
+Hands: the MakeHuman base mesh (CC0), prepared with MPFB in Blender.
