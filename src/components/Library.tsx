@@ -1,5 +1,5 @@
 import { AnimatePresence, motion, useMotionValue, useSpring, useTransform } from 'framer-motion';
-import { useMemo, useState, type PointerEvent as RPointerEvent } from 'react';
+import { memo, useMemo, useState, type PointerEvent as RPointerEvent } from 'react';
 import { LEVEL_NAMES, SONGS, songSeconds } from '../songs/index.ts';
 import type { Song } from '../music/types.ts';
 import { streakCount, useProgress, useSettings } from '../state/store.ts';
@@ -24,7 +24,11 @@ function greeting(): string {
 
 const FILTERS = ['All', 'First steps', 'Classical', 'Lullabies & folk'] as const;
 
-export function Library({ onStart, onOpenSettings }: { onStart: (song: Song) => void; onOpenSettings: () => void }) {
+// Phones and tablets: no 3D tilt or hover effects (they only cost battery and can flicker).
+const TOUCH = typeof matchMedia !== 'undefined' && matchMedia('(hover: none), (pointer: coarse)').matches;
+
+// Memoised so the piano loading progress (which updates the app many times) does not redraw the shelves.
+export const Library = memo(function Library({ onStart, onOpenSettings }: { onStart: (song: Song) => void; onOpenSettings: () => void }) {
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<(typeof FILTERS)[number]>('All');
   const [open, setOpen] = useState<Song | null>(() => SONGS.find((x) => x.id === new URLSearchParams(location.search).get('open')) ?? null);
@@ -140,7 +144,7 @@ export function Library({ onStart, onOpenSettings }: { onStart: (song: Song) => 
       <AnimatePresence>{open && <SongSheet song={open} onClose={() => setOpen(null)} onStart={onStart} />}</AnimatePresence>
     </motion.div>
   );
-}
+});
 
 function SongCard({ song, index, stars, onOpen }: { song: Song; index: number; stars: number; onOpen: () => void }) {
   const mx = useMotionValue(0.5);
@@ -168,11 +172,11 @@ function SongCard({ song, index, stars, onOpen }: { song: Song; index: number; s
       onClick={onOpen}
       onPointerMove={move}
       onPointerLeave={leave}
-      style={{ rotateX: rx, rotateY: ry, ['--c1' as string]: song.palette[0], ['--c2' as string]: song.palette[2] }}
+      style={TOUCH ? { ['--c1' as string]: song.palette[0], ['--c2' as string]: song.palette[2] } : { rotateX: rx, rotateY: ry, ['--c1' as string]: song.palette[0], ['--c2' as string]: song.palette[2] }}
       initial={{ opacity: 0, y: 30, scale: 0.96 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       transition={{ delay: 0.05 * index, duration: 0.55, ease: [0.2, 0.8, 0.2, 1] }}
-      whileHover={{ y: -8, scale: 1.02 }}
+      whileHover={TOUCH ? undefined : { y: -8, scale: 1.02 }}
       whileTap={{ scale: 0.97 }}
     >
       <SongArt song={song} className="card-art" />

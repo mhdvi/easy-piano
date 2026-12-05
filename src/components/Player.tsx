@@ -163,7 +163,10 @@ export function Player({ song, onExit, onSwitchSong }: { song: Song; onExit: () 
       time += dt;
       try {
         engine.update(dt);
-        if (mic.active) mic.update();
+        if (mic.active) {
+          mic.expect = engine.listenFor();
+          mic.update();
+        }
         scene.render(dt);
       } catch (err) {
         console.error(err);

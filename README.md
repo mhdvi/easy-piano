@@ -13,6 +13,7 @@ npm run build        # production build in dist/ (works offline once installed)
 npm run preview      # serve the production build
 npm run test:songs   # check every song: bar lengths, hands, ranges (add --fingers <song-id|all>)
 npm run test:hands   # play every song through the 3D hand rig (no rendering): fingertips on their keys, relaxed resting fingers (add --verbose)
+npm run test:mic     # feed synthetic piano sounds through the microphone listener: melodies, soft playing, bass, chords, false alarms
 ```
 
 Microphone and MIDI need a secure origin: `localhost` or HTTPS.

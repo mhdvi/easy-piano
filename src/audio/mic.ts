@@ -1,10 +1,17 @@
-import { freqToMidi } from '../music/theory.ts';
+import { freqToMidi, midiToFreq } from '../music/theory.ts';
 import { piano } from './piano.ts';
 
 /*
-  Listens to a real piano through the microphone and reports which key was struck.
-  Pitch is found with the YIN method on a ~40 ms window; a new note is reported
-  when the sound gets suddenly louder (a key strike) or the pitch changes.
+  Listens to a real piano through the microphone and reports which keys were struck.
+
+  Two listeners work together:
+  1. Targeted (the main one). The app tells us which notes it is waiting for (`expect`).
+     For each of them we look in the sound spectrum at the note's harmonics and report
+     the note when they suddenly get louder (a key strike) and clearly stand out from
+     the keys next to it. This hears chords, both hands at once, repeated notes, and
+     low notes whose fundamental a phone microphone barely picks up.
+  2. General (YIN pitch detection). Only used to notice a clearly different note, so a
+     wrong key can be shown, and for the level meter in settings.
 */
 
 export interface MicReading {
@@ -15,13 +22,26 @@ export interface MicReading {
 
 type NoteCb = (midi: number) => void;
 
+const FFT = 8192;
+const MAX_HZ = 5000;
+const HISTORY = 12; // spectra kept (~200 ms at 60 fps)
+const RISE_FROM = 5; // compare with spectra 5..11 frames ago
+const RISE = 1.9; // the note's harmonics must at least nearly double…
+const STAND_OUT = 1.45; // …and be clearly stronger than the keys a semitone either side
+
 export class MicListener {
   private ctx: AudioContext | null = null;
   private stream: MediaStream | null = null;
   private analyser: AnalyserNode | null = null;
-  private buf = new Float32Array(4096);
+  private time = new Float32Array(FFT);
   private down = new Float32Array(2048);
   private yin = new Float32Array(1024);
+  private db = new Float32Array(FFT / 2);
+  private spectra: Float32Array[] = [];
+  private head = 0;
+  private frames = 0;
+  private bins = 0;
+  private binHz = 1;
   private floor = 0.002;
   private prevRms = 0;
   private armed = true;
@@ -29,7 +49,10 @@ export class MicListener {
   private candidateFrames = 0;
   private current: number | null = null;
   private lastEmit = 0;
+  private lastHit = new Map<number, number>();
   sensitivity = 0.6; // 0..1
+  /** Notes the app is waiting for right now (set every frame by the player). */
+  expect: number[] = [];
   reading: MicReading = { level: 0, midi: null, clarity: 0 };
   onNote: NoteCb | null = null;
   onNoteOff: NoteCb | null = null;
@@ -42,11 +65,18 @@ export class MicListener {
     this.stream = await navigator.mediaDevices.getUserMedia({
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
     });
+    if (ctx.state === 'suspended') await ctx.resume().catch(() => undefined);
     const src = ctx.createMediaStreamSource(this.stream);
     this.analyser = ctx.createAnalyser();
-    this.analyser.fftSize = 4096;
+    this.analyser.fftSize = FFT;
     this.analyser.smoothingTimeConstant = 0;
+    this.analyser.minDecibels = -120;
+    this.analyser.maxDecibels = 0;
     src.connect(this.analyser);
+    this.binHz = ctx.sampleRate / FFT;
+    this.bins = Math.min(FFT / 2, Math.ceil(MAX_HZ / this.binHz) + 2);
+    this.spectra = Array.from({ length: HISTORY }, () => new Float32Array(this.bins));
+    this.frames = 0;
     this.active = true;
   }
 
@@ -61,20 +91,55 @@ export class MicListener {
   /** Call once per animation frame. */
   update() {
     if (!this.analyser || !this.ctx) return;
-    this.analyser.getFloatTimeDomainData(this.buf);
-    const n = this.buf.length;
-    // loudness of the newest part of the window
+    const now = performance.now();
+
+    // ---- loudness (newest ~20 ms) ----
+    this.analyser.getFloatTimeDomainData(this.time);
+    const n = this.time.length;
     let sum = 0;
-    for (let i = n - 1024; i < n; i++) sum += this.buf[i] * this.buf[i];
+    for (let i = n - 1024; i < n; i++) sum += this.time[i] * this.time[i];
     const rms = Math.sqrt(sum / 1024);
     this.floor = rms < this.floor * 2 ? this.floor * 0.97 + rms * 0.03 : this.floor * 0.999 + rms * 0.001;
-    this.floor = Math.max(this.floor, 0.0005);
-    const gate = Math.max(this.floor * 2.5, 0.004 + (1 - this.sensitivity) * 0.03);
-    const level = Math.min(1, rms * 8);
-
-    const onset = rms > gate && rms > this.prevRms * 1.6 && rms - this.prevRms > gate * 0.4;
+    this.floor = Math.max(this.floor, 0.0003);
+    // quiet rooms and phone microphones give small levels: keep the gate low
+    const gate = Math.max(this.floor * 2.2, 0.0015 + (1 - this.sensitivity) * 0.012);
+    const level = Math.min(1, rms * 10);
+    const onset = rms > gate && rms > this.prevRms * 1.5 && rms - this.prevRms > gate * 0.3;
     if (rms < gate * 0.6) this.armed = true;
     this.prevRms = this.prevRms * 0.5 + rms * 0.5;
+
+    // ---- spectrum history ----
+    this.analyser.getFloatFrequencyData(this.db);
+    this.head = (this.head + 1) % HISTORY;
+    const spec = this.spectra[this.head];
+    for (let i = 0; i < this.bins; i++) spec[i] = Math.pow(10, this.db[i] / 20); // magnitude
+    this.frames++;
+
+    // ---- 1. targeted: the notes we are waiting for ----
+    let heard: number | null = null;
+    if (rms > gate * 0.8 && this.frames > HISTORY) {
+      for (const m of this.expect) {
+        if (this.recentlyOurs(m)) continue;
+        const last = this.lastHit.get(m) ?? 0;
+        if (now - last < 220) continue;
+        const s = this.score(m, 0);
+        let before = Infinity;
+        for (let k = RISE_FROM; k < HISTORY; k++) before = Math.min(before, this.score(m, k));
+        const side = Math.max(this.score(m - 1, 0), this.score(m + 1, 0));
+        // a clear jump in loudness (a key strike) backs up a smaller rise, e.g. a soft repeat
+        const rise = (onset ? 1.3 : RISE) - this.sensitivity * 0.4;
+        if (s > before * rise + 1e-6 && s > side * STAND_OUT) {
+          this.lastHit.set(m, now);
+          this.lastEmit = now;
+          this.armed = false;
+          heard = m;
+          if (this.current !== null && this.current !== m) this.onNoteOff?.(this.current);
+          this.current = m;
+          this.onNote?.(m);
+          break; // one per frame: the app updates what it expects (a chord may count as one)
+        }
+      }
+    }
 
     if (rms < gate) {
       if (this.current !== null) this.onNoteOff?.(this.current);
@@ -84,29 +149,36 @@ export class MicListener {
       return;
     }
 
-    // downsample by 2 (simple low-pass) for speed
+    // ---- 2. general pitch (every other frame is plenty) ----
+    if (this.frames % 2 && heard === null) {
+      this.reading = { ...this.reading, level };
+      return;
+    }
     const sr = this.ctx.sampleRate / 2;
-    for (let i = 0; i < 2048; i++) this.down[i] = (this.buf[2 * i] + this.buf[2 * i + 1]) * 0.5;
+    const off = n - 4096;
+    for (let i = 0; i < 2048; i++) this.down[i] = (this.time[off + 2 * i] + this.time[off + 2 * i + 1]) * 0.5;
     const { freq, clarity } = this.detect(this.down, sr);
     if (!freq) {
-      this.reading = { level, midi: null, clarity: 0 };
+      this.reading = { level, midi: heard, clarity: heard !== null ? 1 : 0 };
       return;
     }
     const midi = Math.round(freqToMidi(freq));
-    this.reading = { level, midi, clarity };
+    this.reading = { level, midi: heard ?? midi, clarity };
+    if (heard !== null) return;
 
     if (midi === this.candidate) this.candidateFrames++;
     else {
       this.candidate = midi;
       this.candidateFrames = 1;
     }
-    const now = performance.now();
-    const stable = this.candidateFrames >= 2;
-    const isNew = midi !== this.current || (onset && this.armed) || (onset && now - this.lastEmit > 180);
-    if (stable && isNew && midi >= 21 && midi <= 108) {
-      // ignore what our own speakers just played
-      const t = piano.lastStarted.get(midi);
-      if (t !== undefined && this.ctx.currentTime - t < 0.35) return;
+    // Report a different note only when it is unmistakable, so a beginner is never told
+    // "wrong" because of an echo, a harmonic, or a note still ringing.
+    const stable = this.candidateFrames >= 2 && clarity > 0.88;
+    const isNew = midi !== this.current || (onset && this.armed);
+    const expected = this.expect.some((m) => m === midi || Math.abs(m - midi) % 12 === 0 || Math.abs(m - midi) === 19);
+    if (stable && isNew && !expected && onset && now - this.lastEmit > 250 && midi >= 21 && midi <= 108) {
+      if (this.recentlyOurs(midi)) return;
+      if (this.score(midi, 0) < Math.max(this.score(midi - 1, 0), this.score(midi + 1, 0)) * 2) return;
       if (this.current !== null && this.current !== midi) this.onNoteOff?.(this.current);
       this.current = midi;
       this.armed = false;
@@ -115,9 +187,41 @@ export class MicListener {
     }
   }
 
+  /** Did our own speakers just play this note (the other hand, a demo)? */
+  private recentlyOurs(midi: number): boolean {
+    const t = piano.lastStarted.get(midi);
+    return t !== undefined && this.ctx !== null && this.ctx.currentTime - t < 0.4;
+  }
+
+  /**
+   * How strongly note `midi` sounds in the spectrum `ago` frames back: a weighted sum of its
+   * harmonics. Only harmonics far enough from the neighbouring keys' to tell apart are used,
+   * which also skips the weak low fundamentals phone microphones cannot hear.
+   */
+  private score(midi: number, ago: number): number {
+    const spec = this.spectra[(this.head - ago + HISTORY) % HISTORY];
+    const f0 = midiToFreq(midi);
+    let s = 0;
+    let used = 0;
+    for (let h = 1; h <= 10; h++) {
+      const f = f0 * h * Math.sqrt(1 + 0.0004 * h * h); // piano strings run slightly sharp
+      if (f > MAX_HZ) break;
+      const semitone = f * 0.0595;
+      if (semitone < 2.2 * this.binHz) continue; // cannot be told apart from the next key
+      const lo = Math.max(1, Math.floor((f - semitone * 0.4) / this.binHz));
+      const hi = Math.min(this.bins - 1, Math.ceil((f + semitone * 0.4) / this.binHz));
+      let peak = 0;
+      for (let b = lo; b <= hi; b++) if (spec[b] > peak) peak = spec[b];
+      const w = h === 1 ? 1 : h <= 3 ? 0.85 : 0.6;
+      s += peak * w;
+      if (++used >= 6) break;
+    }
+    return used ? s / used : 0;
+  }
+
   private detect(x: Float32Array, sr: number): { freq: number; clarity: number } {
     const W = 1024;
-    const maxTau = 1000; // down to ~24 Hz at 24 kHz
+    const maxTau = Math.min(1000, Math.floor(sr / 50)); // down to ~50 Hz
     const minTau = Math.floor(sr / 2100);
     const d = this.yin;
     const start = x.length - W - maxTau;
@@ -135,7 +239,7 @@ export class MicListener {
       running += d[tau];
       d[tau] = running > 0 ? (d[tau] * tau) / running : 1;
     }
-    const threshold = 0.12;
+    const threshold = 0.15;
     let tau = -1;
     for (let t = Math.max(2, minTau); t < maxTau - 1 && t < d.length - 1; t++) {
       if (d[t] < threshold) {

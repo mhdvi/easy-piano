@@ -47,15 +47,16 @@ export function App() {
     setPlayKey((k) => k + 1);
   }, []);
   const exit = useCallback(() => setSong(null), []);
+  const openSettings = useCallback(() => setSettingsOpen(true), []);
 
   return (
-    <div className="app">
+    <div className={`app ${song ? 'playing' : ''}`}>
       <Aurora />
       <AnimatePresence mode="wait">
         {song ? (
           <Player key={`${song.id}-${playKey}`} song={song} onExit={exit} onSwitchSong={start} />
         ) : (
-          <Library key="library" onStart={start} onOpenSettings={() => setSettingsOpen(true)} />
+          <Library key="library" onStart={start} onOpenSettings={openSettings} />
         )}
       </AnimatePresence>
       <AnimatePresence>{settingsOpen && !song && <SettingsPanel onClose={() => setSettingsOpen(false)} inPlayer={false} midiDevices={[]} />}</AnimatePresence>

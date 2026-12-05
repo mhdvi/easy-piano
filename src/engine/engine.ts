@@ -198,6 +198,18 @@ export class Engine {
     return this.song.notes.filter((n, i) => Math.abs(n.start - g) < 1e-6 && this.status[i] === PENDING && this.isUserNote(n));
   }
 
+  /** Keys the microphone should listen for right now. */
+  listenFor(): number[] {
+    if (this.mode === 'watch' || !this.playing) return [];
+    if (this.mode === 'wait') return this.expected().map((n) => n.midi);
+    const w = this.window() * 1.5;
+    const out: number[] = [];
+    this.song.notes.forEach((n, i) => {
+      if (Math.abs(n.start - this.beat) <= w && this.status[i] === PENDING && this.isUserNote(n)) out.push(n.midi);
+    });
+    return out;
+  }
+
   update(dt: number) {
     const now = performance.now();
     for (const [m, f] of this.flashes) if (now - f.t > 600) this.flashes.delete(m);
