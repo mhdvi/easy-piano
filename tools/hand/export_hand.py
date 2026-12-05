@@ -28,8 +28,6 @@ KEY = 0.0235 / 1.08  # metres per app unit: a white key is 23.5 mm, and the hand
 SCALE = 1.0 / KEY
 FOREARM = 0.075  # metres of forearm kept behind the wrist joint (it fades out)
 PAD = 0.27  # fingertip pad radius in app units: the tip target sits this far inside the end of the finger
-NAIL_SIDE = 0.55  # the nail covers the back of the finger out to this cosine from straight up (about 57 degrees each side)
-NAIL_BASE = 0.5  # the cuticle sits this far along the last bone
 KNUCKLE_CENTRE = Vector((0.0, 0.0, -3.1))  # where the middle of the knuckle line sits in hand space
 
 bm_obj = HumanService.create_human()
@@ -256,10 +254,84 @@ for new_i, old_i in enumerate(order):
     for b, w in weights[old_i].items():
         groups[b].add([new_i], w, 'REPLACE')
 
+# ---------- fingernails ----------
+# The MakeHuman fingertips have the nail modelled in: a fold (a groove in the surface) runs around
+# each nail. Each fingertip is rolled about its bone by a different amount, so the nail is not
+# simply "on top": a nail outline (roll, width, where the cuticle sits) is fitted to that fold,
+# finger by finger: the outline that runs along the most groove without taking any in.
+
+
+def nail_field(q, L3, nl):
+    """Signed distance-like value to the nail's outline at a point q in the last bone's frame:
+    0 on the outline, > 0 on the nail."""
+    cx, cy = nl['centre']
+    qx, qy = q.x - cx, q.y - cy
+    facing = (qx * math.sin(nl['roll']) + qy * math.cos(nl['roll'])) / (math.hypot(qx, qy) or 1)
+    along = -q.z
+    side = (facing - nl['side']) / 0.22  # across the finger
+    base = (along - L3 * nl['base']) / 0.22  # the cuticle
+    tip = (L3 + PAD * 0.75 - along) / 0.12  # the free edge, just past the fingertip
+    k = 4.0
+    return -math.log(math.exp(-k * side) + math.exp(-k * base) + math.exp(-k * tip)) / k
+
+
+def fit_nails():
+    bmn = bmesh.new()
+    bmn.from_mesh(mesh)
+    bmn.normal_update()
+    dominant = [max(weights[order[v.index]].items(), key=lambda t: t[1])[0] for v in bmn.verts]
+    out = []
+    for c in range(5):
+        tip_bone = 3 + 3 * c
+        Rj, pj = frames[c][2]
+        L3 = specs[c]['lens'][2]
+
+        def local(co):
+            return Rj.transposed() @ (to_app(co) - pj)
+
+        # the middle of the fingertip (the bone runs a little off it)
+        pts = [local(v.co) for v in bmn.verts if dominant[v.index] == tip_bone]
+        mid = [q for q in pts if L3 * 0.35 < -q.z < L3 * 0.85]
+        centre = (sum(q.x for q in mid) / len(mid), sum(q.y for q in mid) / len(mid))
+        # the grooves on the fingertip, weighted by how deep they are
+        grooves = []
+        for e in bmn.edges:
+            if len(e.link_faces) != 2 or any(dominant[v.index] != tip_bone for v in e.verts):
+                continue
+            bend = e.calc_face_angle_signed(0)  # > 0: a groove, as Blender counts it here
+            if bend > math.radians(3):
+                q = local((e.verts[0].co + e.verts[1].co) / 2)
+                if -q.z > L3 * 0.2:
+                    grooves.append((q, bend * e.calc_length()))
+        best = None
+        for roll in range(-90, 91, 3):
+            for side in (0.25, 0.35, 0.45, 0.55, 0.65):
+                for base in (0.3, 0.4, 0.5, 0.6, 0.7):
+                    nl = {'centre': centre, 'roll': math.radians(roll), 'side': side, 'base': base}
+                    on = inside = 0.0
+                    for q, w in grooves:
+                        f = nail_field(q, L3, nl)
+                        if abs(f) < 0.3:
+                            on += w
+                        elif f > 0.3:
+                            inside += w
+                    score = on - 2 * inside
+                    if best is None or score > best[0]:
+                        best = (score, nl, on, inside)
+        score, nl, on, inside = best
+        out.append(nl)
+        print(f'nail {c}: rolled {math.degrees(nl["roll"]):+.0f} deg, side {nl["side"]}, cuticle at {nl["base"]} of the bone,'
+              f' groove on the outline {on:.4f}, inside {inside:.4f}')
+    bmn.free()
+    return out
+
+
+nails = fit_nails()
+
 # smooth it: one level of subdivision (the weights are interpolated)
 sub = hand.modifiers.new('sub', 'SUBSURF')
-sub.levels = 1
-sub.render_levels = 1
+sub.levels = int(os.environ.get('HAND_SUBDIV', 1))  # HAND_SUBDIV=0: the raw mesh, for inspection
+sub.render_levels = sub.levels
 sub.boundary_smooth = 'PRESERVE_CORNERS'
 dg = bpy.context.evaluated_depsgraph_get()
 hev = hand.evaluated_get(dg)
@@ -285,7 +357,7 @@ for i, v in enumerate(dl):
     # forearm fade: fully opaque up to the wrist, gone at the cut
     behind = p.z - wristApp.z
     fade = 1 - max(0.0, min(1.0, (behind - 0.2) / (FOREARM * SCALE - 0.5)))
-    # fingernail: the back of the outer half of the last bone of a finger.
+    # fingernail, fitted to the modelled nail (see fit_nails).
     # Stored as a smooth signed distance to the nail's outline (0.5 on the edge, more inside,
     # less outside), not as on/off: the GPU blends it linearly across each triangle and the
     # shader cuts it at 0.5, so the edge is crisp and rounded instead of smeared over the skin.
@@ -295,21 +367,12 @@ for i, v in enumerate(dl):
         c = (b - 1) // 3
         Rj, pj = frames[c][2]
         local = Rj.transposed() @ (p - pj)
-        along = -local.z
-        L3 = specs[c]['lens'][2]
-        r = math.hypot(local.x, local.y) or 1
-        # the nail faces away from the way the finger curls, which is +y in every chain frame
-        facing = local.y / r
-        side = (facing - NAIL_SIDE) / 0.22          # across the finger: ~70% of its width
-        base = (along - L3 * NAIL_BASE) / 0.22      # the cuticle
-        tip = (L3 + PAD * 0.75 - along) / 0.12      # the free edge, just past the fingertip
-        k = 4.0
-        field = -math.log(math.exp(-k * side) + math.exp(-k * base) + math.exp(-k * tip)) / k
+        field = nail_field(local, specs[c]['lens'][2], nails[c])
         nail = 0.5 + 0.5 * max(-1.0, min(1.0, field))
     extra.append((nail, fade))
 
 tris = [tuple(t.vertices) for t in hm.loop_triangles]
-out = os.path.join(ROOT, 'public', 'models')
+out = os.environ.get('HAND_OUT') or os.path.join(ROOT, 'public', 'models')
 os.makedirs(out, exist_ok=True)
 with open(os.path.join(out, 'hand.bin'), 'wb') as f:
     # header: magic, version, vertex count, triangle count

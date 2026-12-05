@@ -1,11 +1,11 @@
 // Draws public/models/hand.bin from a few sides into a PNG with a tiny software renderer (CPU only),
 // so the exported hand can be checked without a browser or GPU.
-// Run: node tools/hand/preview.mjs [out.png] [pose.json]   (ZOOM=3 for a close look at the fingertips)
+// Run: node tools/hand/preview.mjs [out.png] [pose.json]   (ZOOM=3 for a close look at the nails; FINGER=0..4 to centre on one; WIRE=1 for the mesh's edges)
 import { readFileSync, writeFileSync } from 'node:fs';
 import { deflateSync } from 'node:zlib';
 
 const out = process.argv[2] ?? 'hand-preview.png';
-const buf = readFileSync(new URL('../../public/models/hand.bin', import.meta.url));
+const buf = readFileSync(process.env.HAND_BIN ?? new URL('../../public/models/hand.bin', import.meta.url));
 const dv = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
 const n = dv.getUint32(8, true);
 const nt = dv.getUint32(12, true);
@@ -47,6 +47,33 @@ for (let i = 0; i < n; i++) {
   N[i * 3 + 2] /= l;
 }
 
+// CREASE=deg: mark mesh edges whose two faces meet at more than this angle (shows modelled folds)
+const crease = new Map();
+if (process.env.CREASE) {
+  const lim = Math.cos((Number(process.env.CREASE) * Math.PI) / 180);
+  const fn = (t) => {
+    const [a, b, c] = [T[t * 3], T[t * 3 + 1], T[t * 3 + 2]];
+    const u = [0, 1, 2].map((k) => P[b * 3 + k] - P[a * 3 + k]), v = [0, 1, 2].map((k) => P[c * 3 + k] - P[a * 3 + k]);
+    const m = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    const l = Math.hypot(...m) || 1;
+    return m.map((x) => x / l);
+  };
+  const edges = new Map();
+  for (let t = 0; t < nt; t++) for (let e = 0; e < 3; e++) {
+    const a = T[t * 3 + e], b = T[t * 3 + ((e + 1) % 3)];
+    const key = a < b ? a * n + b : b * n + a;
+    (edges.get(key) ?? edges.set(key, []).get(key)).push(t);
+  }
+  for (const [key, ts] of edges) if (ts.length === 2) {
+    const p = fn(ts[0]), q = fn(ts[1]);
+    if (p[0] * q[0] + p[1] * q[1] + p[2] * q[2] >= lim) continue;
+    // a groove (blue) or a ridge (red): is the other face's far corner above this face's plane?
+    const a = T[ts[0] * 3];
+    const opp = [0, 1, 2].map((k) => T[ts[1] * 3 + k]).find((x) => x !== key % n && x !== Math.floor(key / n));
+    const up = [0, 1, 2].reduce((s, k) => s + p[k] * (P[opp * 3 + k] - P[a * 3 + k]), 0);
+    crease.set(key, up > 0 ? 'groove' : 'ridge');
+  }
+}
 const S = 420;
 const views = [
   // [name, right axis, up axis, toward-viewer axis]
@@ -71,7 +98,10 @@ const zoom = Number(process.env.ZOOM ?? 1);
 if (zoom !== 1) {
   const c = [0, 0, 0];
   let m = 0;
-  for (let i = 0; i < n; i++) if (EX[i * 2] > 128) {
+  // FINGER=0..4 (thumb..pinky): centre on that finger's last bone; otherwise on all the nails
+  const fin = process.env.FINGER;
+  const pick = (i) => (fin === undefined ? EX[i * 2] > 128 : SI[i * 4] === 3 + 3 * Number(fin) && SW[i * 4] > 128);
+  for (let i = 0; i < n; i++) if (pick(i)) {
     for (let k = 0; k < 3; k++) c[k] += P[i * 3 + k];
     m++;
   }
@@ -119,6 +149,17 @@ views.forEach(([, r, u, f], vi) => {
       const mode = process.env.COLOR ?? 'skin';
       let col = mode === 'bones' ? boneCol(bone(v[0])) : [236, 190, 168];
       if (nail > 0.5) col = [255, 245, 250];
+      if (crease.size) {
+        const len = [Math.hypot(x[2] - x[1], y[2] - y[1]), Math.hypot(x[0] - x[2], y[0] - y[2]), Math.hypot(x[1] - x[0], y[1] - y[0])];
+        const wv = [w0, w1, w2];
+        for (let e = 0; e < 3; e++) {
+          const a = v[(e + 1) % 3], b = v[(e + 2) % 3];
+          const kind = crease.get(a < b ? a * n + b : b * n + a);
+          if (kind && (wv[e] * Math.abs(area)) / len[e] < 1.2) col = kind === 'groove' ? [40, 140, 255] : [235, 60, 60];
+        }
+      }
+      // WIRE=1: draw the mesh's edges
+      if (process.env.WIRE && Math.min(w0, w1, w2) * Math.abs(area) / Math.max(Math.hypot(x[1] - x[0], y[1] - y[0]), Math.hypot(x[2] - x[1], y[2] - y[1]), Math.hypot(x[0] - x[2], y[0] - y[2])) < 0.5) col = col.map((c) => c * 0.55);
       col = col.map((c) => c * sh * (0.35 + 0.65 * fade));
       const pi = (py * W + px) * 3;
       img[pi] = col[0];

@@ -16,6 +16,12 @@ with that skeleton:
 4. Keeps the hand and a little forearm, smooths it with one level of subdivision, marks the nails
    and the forearm fade, and writes the mesh with its skin weights mapped to the app's joints.
 
+The nails: MakeHuman models a fold (a groove) around each nail, and each fingertip is rolled about
+its bone by a different amount. For each finger the export tries many nail outlines (roll, width,
+where the cuticle sits) and keeps the one that runs along the most groove without enclosing any.
+It stores a smooth signed distance to that outline per vertex, and the shader cuts it at 0.5, so
+the nail edge stays crisp and never smears onto the finger.
+
 ## Rebuild
 
 Needs Blender with MPFB installed. Nothing is rendered; it takes a few seconds.
@@ -35,4 +41,10 @@ node tools/hand/preview.mjs posed.png posed.json
 ```
 
 `preview.mjs` draws the hand from above, from the thumb side, from the front and from below with
-a small software renderer (CPU only).
+a small software renderer (CPU only). Options, as environment variables:
+
+- `ZOOM=8 FINGER=2` - close up on one fingertip (0 thumb .. 4 little finger)
+- `WIRE=1` - draw the mesh's edges
+- `CREASE=8` - mark edges where the surface bends more than 8 degrees: grooves blue, ridges red
+- `HAND_BIN=path` - draw another hand file, such as the unsmoothed mesh from
+  `HAND_SUBDIV=0 HAND_OUT=some/folder blender --background --python tools/hand/export_hand.py`
