@@ -36,6 +36,7 @@ function fmt(s: number) {
 export function ImportSheet({
   file,
   record,
+  recorded,
   onClose,
   onSaved,
 }: {
@@ -43,6 +44,8 @@ export function ImportSheet({
   file?: { name: string; data: ArrayBuffer };
   /** or a song added before, to change */
   record?: MySongRecord;
+  /** the file is a recording just made: keep its chords and octaves as played */
+  recorded?: boolean;
   onClose: () => void;
   onSaved: (song: Song) => void;
 }) {
@@ -59,7 +62,13 @@ export function ImportSheet({
 
   const [title, setTitle] = useState(() => record?.title ?? (midi?.title && !/^(untitled|track|sequence)/i.test(midi.title) ? midi.title : titleFromFile(fileName)));
   const [artist, setArtist] = useState(record?.artist ?? '');
-  const [choice, setChoice] = useState<ImportChoice>(() => record?.choice ?? (midi ? suggestChoice(midi) : { use: {}, simple: true }));
+  const [choice, setChoice] = useState<ImportChoice>(() => {
+    if (record) return record.choice;
+    if (!midi) return { use: {}, simple: true };
+    // a recording has a track for each hand already, its chords as played
+    if (recorded) return { use: Object.fromEntries(midi.parts.map((p) => [p.id, /left/i.test(p.name) ? 'L' : 'R'])), simple: false, keepOctaves: true };
+    return suggestChoice(midi);
+  });
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const save = useMySongs((s) => s.save);

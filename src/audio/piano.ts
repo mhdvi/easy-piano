@@ -193,9 +193,10 @@ class Piano {
     for (const m of this.voices.keys()) this.noteOff(m, 0.15);
   }
 
-  click(accent: boolean) {
+  /** A metronome click, now or at a given audio-clock time. */
+  click(accent: boolean, at?: number) {
     const ctx = this.ensure();
-    const t = ctx.currentTime;
+    const t = Math.max(ctx.currentTime, at ?? 0);
     const osc = ctx.createOscillator();
     const g = ctx.createGain();
     osc.frequency.value = accent ? 1760 : 1320;

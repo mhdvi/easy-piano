@@ -33,6 +33,8 @@ export default defineConfig({
       },
     }),
   ],
+  // the note finder for recordings runs in a worker that imports modules
+  worker: { format: 'es' },
   build: {
     target: 'es2022',
     chunkSizeWarningLimit: 1500,

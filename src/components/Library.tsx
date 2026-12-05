@@ -4,9 +4,10 @@ import { LEVEL_NAMES, SONGS, songSeconds } from '../songs/index.ts';
 import type { Song } from '../music/types.ts';
 import { streakCount, useProgress, useSettings } from '../state/store.ts';
 import { SongArt } from './SongArt.tsx';
-import { IconFlame, IconSearch, IconSettings, IconStar, IconClose, IconPlus } from './Icons.tsx';
+import { IconFlame, IconSearch, IconSettings, IconStar, IconClose, IconPlus, IconMic } from './Icons.tsx';
 import { useMySongs, type MySongRecord } from '../songs/mySongs.ts';
 import { ImportSheet } from './ImportSheet.tsx';
+import { RecordSheet } from './RecordSheet.tsx';
 import { LevelDots } from './ui.tsx';
 import { SongSheet } from './SongSheet.tsx';
 
@@ -42,7 +43,8 @@ export const Library = memo(function Library({ onStart, onOpenSettings }: { onSt
   const removeMySong = useMySongs((s) => s.remove);
 
   // ---- adding songs from MIDI files ----
-  const [importing, setImporting] = useState<{ file?: { name: string; data: ArrayBuffer }; record?: MySongRecord } | null>(null);
+  const [importing, setImporting] = useState<{ file?: { name: string; data: ArrayBuffer }; record?: MySongRecord; recorded?: boolean } | null>(null);
+  const [recording, setRecording] = useState(false);
   const [dragging, setDragging] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const importFile = async (f: File | undefined) => {
@@ -181,7 +183,8 @@ export const Library = memo(function Library({ onStart, onOpenSettings }: { onSt
               {shelf.sub && <span>{shelf.sub}</span>}
             </div>
             <div className="shelf-row">
-              {shelf.add && <AddSongCard onClick={() => fileInput.current?.click()} index={si * 5} />}
+              {shelf.add && <RecordCard onClick={() => setRecording(true)} index={si * 5} />}
+              {shelf.add && <AddSongCard onClick={() => fileInput.current?.click()} index={si * 5 + 1} />}
               {shelf.songs.map((song, i) => (
                 <SongCard key={song.id} song={song} index={i + si * 5} stars={progress[song.id]?.stars ?? 0} onOpen={() => setOpen(song)} />
               ))}
@@ -218,10 +221,22 @@ export const Library = memo(function Library({ onStart, onOpenSettings }: { onSt
             key={importing.record?.id ?? importing.file?.name}
             file={importing.file}
             record={importing.record}
+            recorded={importing.recorded}
             onClose={() => setImporting(null)}
             onSaved={(song) => {
               setImporting(null);
               setOpen(song);
+            }}
+          />
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {recording && (
+          <RecordSheet
+            onClose={() => setRecording(false)}
+            onDone={(file) => {
+              setRecording(false);
+              setImporting({ file, recorded: true });
             }}
           />
         )}
@@ -235,6 +250,26 @@ export const Library = memo(function Library({ onStart, onOpenSettings }: { onSt
     </motion.div>
   );
 });
+
+function RecordCard({ onClick, index }: { onClick: () => void; index: number }) {
+  return (
+    <motion.button
+      className="song-card add-card record-card"
+      onClick={onClick}
+      initial={{ opacity: 0, y: 30, scale: 0.96 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      transition={{ delay: 0.05 * index, duration: 0.55, ease: [0.2, 0.8, 0.2, 1] }}
+      whileHover={TOUCH ? undefined : { y: -8, scale: 1.02 }}
+      whileTap={{ scale: 0.97 }}
+    >
+      <span className="add-icon">
+        <IconMic size={28} />
+      </span>
+      <strong>Record a song</strong>
+      <small>Play it on your piano, a MIDI keyboard or the computer keys. It becomes a song to practise, with the hands shown.</small>
+    </motion.button>
+  );
+}
 
 function AddSongCard({ onClick, index }: { onClick: () => void; index: number }) {
   return (

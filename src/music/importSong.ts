@@ -18,6 +18,8 @@ export interface ImportChoice {
   use: Record<string, PartUse>;
   /** One note at a time in each hand: the melody on top, the lowest note below. */
   simple: boolean;
+  /** Keep every note where it was played (a recording), instead of moving each hand to its usual octave. */
+  keepOctaves?: boolean;
 }
 
 export interface ImportMeta {
@@ -197,10 +199,10 @@ export function midiToSong(f: MidiFile, choice: ImportChoice, meta: ImportMeta):
   // each hand in its comfortable octave: the melody around and above middle C, the bass below
   const r = hands.R;
   const l = hands.L;
-  for (let i = 0; i < 4 && r.length && median(allMidis(r)) < 60 && Math.max(...allMidis(r)) + 12 <= 108; i++) shift(r, 12);
-  for (let i = 0; i < 4 && r.length && median(allMidis(r)) > 84 && Math.min(...allMidis(r)) - 12 >= 21; i++) shift(r, -12);
-  for (let i = 0; i < 4 && l.length && median(allMidis(l)) > 50 && Math.min(...allMidis(l)) - 12 >= 21; i++) shift(l, -12);
-  for (let i = 0; i < 4 && l.length && median(allMidis(l)) < 36 && Math.max(...allMidis(l)) + 12 <= 108; i++) shift(l, 12);
+  for (let i = 0; i < 4 && !choice.keepOctaves && r.length && median(allMidis(r)) < 60 && Math.max(...allMidis(r)) + 12 <= 108; i++) shift(r, 12);
+  for (let i = 0; i < 4 && !choice.keepOctaves && r.length && median(allMidis(r)) > 84 && Math.min(...allMidis(r)) - 12 >= 21; i++) shift(r, -12);
+  for (let i = 0; i < 4 && !choice.keepOctaves && l.length && median(allMidis(l)) > 50 && Math.min(...allMidis(l)) - 12 >= 21; i++) shift(l, -12);
+  for (let i = 0; i < 4 && !choice.keepOctaves && l.length && median(allMidis(l)) < 36 && Math.max(...allMidis(l)) + 12 <= 108; i++) shift(l, 12);
 
   // let go of each note when the same hand plays its next one
   for (const gs of [r, l]) {
