@@ -15,6 +15,7 @@ npm run test:songs   # check every song: bar lengths, hands, ranges (add --finge
 npm run test:hands   # play every song through the 3D hand rig (no rendering): fingertips on their keys, relaxed resting fingers (add --verbose)
 npm run test:mic     # feed synthetic piano sounds through the microphone listener: melodies, soft playing, bass, chords, false alarms
 npm run test:loop    # practise looped parts of every song: never stuck, only the part is scored, speeds up only after clean rounds
+npm run test:midi    # read MIDI files made in the test (pop arrangement, one-track file, piano piece), convert them and play them through the hand rig
 ```
 
 Microphone and MIDI need a secure origin: `localhost` or HTTPS.
@@ -42,11 +43,22 @@ Microphone and MIDI need a secure origin: `localhost` or HTTPS.
 | `tools/hand/` | How the realistic hand is made from the MakeHuman hand in Blender (see its README) |
 | `src/notation/` | The three 2D note views (canvas) |
 | `src/audio/` | Sampled piano (Salamander Grand, CC-BY) and microphone pitch detection |
+| `src/music/midi.ts`, `importSong.ts` | Reading MIDI files and turning them into learnable songs |
+| `src/songs/mySongs.ts` | The player's own songs, kept in the browser (IndexedDB) |
 
 ### Adding a song
 
 Add a `SongDef` to `src/songs/library.ts` with a `right` and `left` string, then run `npm run test:songs`.
 Fingers are worked out automatically; force one with `@` (e.g. `E4@3`).
+
+### Your own songs (MIDI files)
+
+In the library, **Add a song** (or drop a `.mid` file on the page) to learn any song from a MIDI file.
+You choose which part each hand plays (the melody and the bass are guessed, and you can listen to
+each part), and whether each hand plays one note at a time (easier) or keeps chords. The timing is
+tidied, each hand is moved to a comfortable octave, and the fingering is worked out as for every
+other song. Songs added this way are kept in that browser on that device only (IndexedDB), never
+uploaded and never part of the published app; they can be changed or removed from their card.
 
 Handy URL parameters: `?song=<id>`, `&mode=watch|wait|flow`, `&view=falling|cards|sheet`, `&at=<beat>`, `&quality=high|balanced|battery`, `?open=<id>`.
 

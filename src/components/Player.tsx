@@ -11,6 +11,8 @@ import type { DrawCtx } from '../notation/common.ts';
 import { drawFalling } from '../notation/falling.ts';
 import { drawSheet } from '../notation/sheet.ts';
 import { SONGS } from '../songs/index.ts';
+import { useMySongs } from '../songs/mySongs.ts';
+import { isMySong } from '../music/importSong.ts';
 import { useProgress, useSettings } from '../state/store.ts';
 import { HAND_COLORS, noteColor } from '../theme.ts';
 import { PianoScene, type KeyMap } from '../three/PianoScene.ts';
@@ -31,6 +33,7 @@ interface Toast {
 
 export function Player({ song, onExit, onSwitchSong }: { song: Song; onExit: () => void; onSwitchSong: (s: Song) => void }) {
   const settings = useSettings();
+  const mySongs = useMySongs((s) => s.songs);
   const record = useProgress((s) => s.record);
   const engine = useMemo(() => new Engine(song), [song]);
   const notationRef = useRef<HTMLCanvasElement>(null);
@@ -343,8 +346,10 @@ export function Player({ song, onExit, onSwitchSong }: { song: Song; onExit: () 
       });
   };
 
-  const idx = SONGS.findIndex((s) => s.id === song.id);
-  const nextSong = SONGS[(idx + 1) % SONGS.length];
+  // after one of your own songs comes your next one
+  const list = isMySong(song) && mySongs.length ? mySongs : SONGS;
+  const idx = list.findIndex((s) => s.id === song.id);
+  const nextSong = list[(idx + 1) % list.length];
   const hasLeft = song.notes.some((n) => n.hand === 'L');
   const handsLabel = !hasLeft ? 'Right' : settings.hands === 'both' ? 'Both' : settings.hands === 'R' ? 'Right' : 'Left';
 

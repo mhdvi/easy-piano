@@ -1,5 +1,5 @@
 import { parseNoteName } from './theory.ts';
-import type { Hand, NoteEvent, Song, SongDef } from './types.ts';
+import type { Hand, NoteEvent, Song, SongDef, SongMeta } from './types.ts';
 import { assignFingers } from './fingering.ts';
 
 /*
@@ -20,13 +20,6 @@ export interface ParseIssue {
   message: string;
 }
 
-interface RawNote {
-  midi: number;
-  start: number;
-  dur: number;
-  finger?: number;
-}
-
 function parseDuration(s: string | undefined): number {
   if (!s) return 1;
   if (s.includes('/')) {
@@ -37,7 +30,7 @@ function parseDuration(s: string | undefined): number {
 }
 
 function parseHand(text: string, hand: Hand, beatsPerBar: number, pickup: number, issues: ParseIssue[]) {
-  const notes: RawNote[] = [];
+  const notes: HandNote[] = [];
   let t = 0;
   let bar = 0;
   for (const tok of text.split(/\s+/).filter(Boolean)) {
@@ -73,21 +66,33 @@ export function buildSong(def: SongDef, issues: ParseIssue[] = []): Song {
   if (Math.abs(r.length - l.length) > 1e-6) {
     issues.push({ hand: 'L', message: `hands differ in length: right ${r.length}, left ${l.length}` });
   }
-  const length = Math.max(r.length, l.length);
+  const { right: _r, left: _l, ...meta } = def;
+  return finishSong(meta, r.notes, l.notes, Math.max(r.length, l.length));
+}
 
-  const rf = assignFingers(r.notes, 'R');
-  const lf = assignFingers(l.notes, 'L');
+export interface HandNote {
+  midi: number;
+  start: number;
+  dur: number;
+  finger?: number;
+}
+
+/** A song from the notes of each hand: fingering, bars and range. */
+export function finishSong(meta: SongMeta, right: HandNote[], left: HandNote[], length: number): Song {
+  const pickup = meta.pickup ?? 0;
+  const rf = assignFingers(right, 'R');
+  const lf = assignFingers(left, 'L');
 
   let id = 0;
   const notes: NoteEvent[] = [];
-  r.notes.forEach((n, i) => notes.push({ id: 0, midi: n.midi, start: n.start, dur: n.dur, hand: 'R', finger: rf[i] }));
-  l.notes.forEach((n, i) => notes.push({ id: 0, midi: n.midi, start: n.start, dur: n.dur, hand: 'L', finger: lf[i] }));
+  right.forEach((n, i) => notes.push({ id: 0, midi: n.midi, start: n.start, dur: n.dur, hand: 'R', finger: rf[i] }));
+  left.forEach((n, i) => notes.push({ id: 0, midi: n.midi, start: n.start, dur: n.dur, hand: 'L', finger: lf[i] }));
   notes.sort((a, b) => a.start - b.start || a.midi - b.midi);
   for (const n of notes) n.id = id++;
 
   const bars: number[] = [];
   if (pickup > 0) bars.push(0);
-  for (let b = pickup; b < length - 1e-6; b += def.beatsPerBar) bars.push(b);
+  for (let b = pickup; b < length - 1e-6; b += meta.beatsPerBar) bars.push(b);
 
   let lo = 127;
   let hi = 0;
@@ -95,7 +100,5 @@ export function buildSong(def: SongDef, issues: ParseIssue[] = []): Song {
     lo = Math.min(lo, n.midi);
     hi = Math.max(hi, n.midi);
   }
-
-  const { right: _r, left: _l, ...meta } = def;
   return { ...meta, notes, length, bars, lo, hi };
 }

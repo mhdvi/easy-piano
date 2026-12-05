@@ -7,6 +7,7 @@ import { SettingsPanel } from './components/SettingsPanel.tsx';
 import type { Song } from './music/types.ts';
 import { getSong } from './songs/index.ts';
 import { useSettings } from './state/store.ts';
+import { useMySongs } from './songs/mySongs.ts';
 import { keepScreenOn } from './wakeLock.ts';
 
 // Handy for testing: ?quality=battery|balanced|high
@@ -28,6 +29,8 @@ export function App() {
   const [loaded, setLoaded] = useState(0);
   const keepAwake = useSettings((s) => s.keepAwake);
   useEffect(() => keepScreenOn(keepAwake), [keepAwake]);
+  // the player's own songs (from MIDI files), kept in this browser
+  useEffect(() => void useMySongs.getState().load(), []);
 
   // Audio can only start after a user gesture; load the piano on the first touch anywhere.
   useEffect(() => {

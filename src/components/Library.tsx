@@ -1,10 +1,12 @@
 import { AnimatePresence, motion, useMotionValue, useSpring, useTransform } from 'framer-motion';
-import { memo, useMemo, useState, type PointerEvent as RPointerEvent } from 'react';
+import { memo, useMemo, useRef, useState, type DragEvent, type PointerEvent as RPointerEvent } from 'react';
 import { LEVEL_NAMES, SONGS, songSeconds } from '../songs/index.ts';
 import type { Song } from '../music/types.ts';
 import { streakCount, useProgress, useSettings } from '../state/store.ts';
 import { SongArt } from './SongArt.tsx';
-import { IconFlame, IconSearch, IconSettings, IconStar, IconClose } from './Icons.tsx';
+import { IconFlame, IconSearch, IconSettings, IconStar, IconClose, IconPlus } from './Icons.tsx';
+import { useMySongs, type MySongRecord } from '../songs/mySongs.ts';
+import { ImportSheet } from './ImportSheet.tsx';
 import { LevelDots } from './ui.tsx';
 import { SongSheet } from './SongSheet.tsx';
 
@@ -22,7 +24,8 @@ function greeting(): string {
   return 'Good evening';
 }
 
-const FILTERS = ['All', 'First steps', 'Classical', 'Lullabies & folk'] as const;
+const FILTERS = ['All', 'My songs', 'First steps', 'Classical', 'Lullabies & folk'] as const;
+const MIDI_FILE = /\.(mid|midi|kar|rmi)$/i;
 
 // Phones and tablets: no 3D tilt or hover effects (they only cost battery and can flicker).
 const TOUCH = typeof matchMedia !== 'undefined' && matchMedia('(hover: none), (pointer: coarse)').matches;
@@ -34,15 +37,39 @@ export const Library = memo(function Library({ onStart, onOpenSettings }: { onSt
   const [open, setOpen] = useState<Song | null>(() => SONGS.find((x) => x.id === new URLSearchParams(location.search).get('open')) ?? null);
   const progress = useProgress((s) => s.songs);
   const streak = streakCount(useProgress((s) => s.streakDays));
+  const mySongs = useMySongs((s) => s.songs);
+  const myRecords = useMySongs((s) => s.records);
+  const removeMySong = useMySongs((s) => s.remove);
+
+  // ---- adding songs from MIDI files ----
+  const [importing, setImporting] = useState<{ file?: { name: string; data: ArrayBuffer }; record?: MySongRecord } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const importFile = async (f: File | undefined) => {
+    if (!f) return;
+    setImporting({ file: { name: f.name, data: await f.arrayBuffer() } });
+  };
+  const hasFile = (e: DragEvent) => [...e.dataTransfer.items].some((i) => i.kind === 'file');
+  const onDragOver = (e: DragEvent) => {
+    if (!hasFile(e)) return;
+    e.preventDefault();
+    setDragging(true);
+  };
+  const onDrop = (e: DragEvent) => {
+    e.preventDefault();
+    setDragging(false);
+    const files = [...e.dataTransfer.files];
+    void importFile(files.find((f) => MIDI_FILE.test(f.name)) ?? files[0]);
+  };
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return SONGS.filter(
+    return [...mySongs, ...SONGS].filter(
       (s) =>
         (filter === 'All' || s.tags.includes(filter)) &&
         (!q || s.title.toLowerCase().includes(q) || s.composer.toLowerCase().includes(q) || s.mood.toLowerCase().includes(q)),
     );
-  }, [query, filter]);
+  }, [query, filter, mySongs]);
 
   const showShelves = filter === 'All' && !query.trim();
   const featured = useMemo(() => {
@@ -50,15 +77,39 @@ export const Library = memo(function Library({ onStart, onOpenSettings }: { onSt
     return SONGS.find((s) => (progress[s.id]?.stars ?? 0) < 3) ?? SONGS[0];
   }, [progress]);
 
-  const shelves: { title: string; sub: string; songs: Song[] }[] = showShelves
+  const mine = { title: 'My songs', sub: mySongs.length ? 'Kept on this device' : 'Add any song from a MIDI file. It stays on this device.', songs: mySongs, add: true };
+  const shelves: { title: string; sub: string; songs: Song[]; add?: boolean }[] = showShelves
     ? [
+        ...(mySongs.length ? [mine] : []),
         { title: 'Start here', sub: 'Gentle songs for your very first days', songs: SONGS.filter((s) => s.level <= 2) },
         { title: 'When you feel ready', sub: 'Famous, beautiful, and still friendly', songs: SONGS.filter((s) => s.level >= 3) },
+        ...(mySongs.length ? [] : [mine]),
       ]
-    : [{ title: filtered.length ? `${filtered.length} song${filtered.length > 1 ? 's' : ''}` : 'Nothing found', sub: '', songs: filtered }];
+    : filter === 'My songs' && !query.trim()
+      ? [mine]
+      : [{ title: filtered.length ? `${filtered.length} song${filtered.length > 1 ? 's' : ''}` : 'Nothing found', sub: '', songs: filtered }];
 
   return (
-    <motion.div className="library" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0, scale: 0.98 }} transition={{ duration: 0.35 }}>
+    <motion.div
+      className={`library ${dragging ? 'dragging' : ''}`}
+      initial={{ opacity: 0 }}
+      animate={{ opacity: 1 }}
+      exit={{ opacity: 0, scale: 0.98 }}
+      transition={{ duration: 0.35 }}
+      onDragOver={onDragOver}
+      onDragLeave={(e) => e.currentTarget === e.target && setDragging(false)}
+      onDrop={onDrop}
+    >
+      <input
+        ref={fileInput}
+        type="file"
+        accept=".mid,.midi,.kar,.rmi,audio/midi,audio/x-midi"
+        hidden
+        onChange={(e) => {
+          void importFile(e.target.files?.[0]);
+          e.target.value = '';
+        }}
+      />
       <header className="lib-top">
         <div className="brand">
           <Logo />
@@ -130,6 +181,7 @@ export const Library = memo(function Library({ onStart, onOpenSettings }: { onSt
               {shelf.sub && <span>{shelf.sub}</span>}
             </div>
             <div className="shelf-row">
+              {shelf.add && <AddSongCard onClick={() => fileInput.current?.click()} index={si * 5} />}
               {shelf.songs.map((song, i) => (
                 <SongCard key={song.id} song={song} index={i + si * 5} stars={progress[song.id]?.stars ?? 0} onOpen={() => setOpen(song)} />
               ))}
@@ -141,10 +193,68 @@ export const Library = memo(function Library({ onStart, onOpenSettings }: { onSt
         </footer>
       </div>
 
-      <AnimatePresence>{open && <SongSheet song={open} onClose={() => setOpen(null)} onStart={onStart} />}</AnimatePresence>
+      <AnimatePresence>
+        {open && (
+          <SongSheet
+            song={open}
+            onClose={() => setOpen(null)}
+            onStart={onStart}
+            mine={myRecords.some((r) => r.id === open.id)}
+            onEdit={() => {
+              const record = myRecords.find((r) => r.id === open.id);
+              setOpen(null);
+              if (record) setImporting({ record });
+            }}
+            onRemove={() => {
+              void removeMySong(open.id);
+              setOpen(null);
+            }}
+          />
+        )}
+      </AnimatePresence>
+      <AnimatePresence>
+        {importing && (
+          <ImportSheet
+            key={importing.record?.id ?? importing.file?.name}
+            file={importing.file}
+            record={importing.record}
+            onClose={() => setImporting(null)}
+            onSaved={(song) => {
+              setImporting(null);
+              setOpen(song);
+            }}
+          />
+        )}
+      </AnimatePresence>
+      {dragging && (
+        <div className="drop-hint">
+          <IconPlus size={30} />
+          <b>Drop a MIDI file to add it to your songs</b>
+        </div>
+      )}
     </motion.div>
   );
 });
+
+function AddSongCard({ onClick, index }: { onClick: () => void; index: number }) {
+  return (
+    <motion.button
+      className="song-card add-card"
+      onClick={onClick}
+      initial={{ opacity: 0, y: 30, scale: 0.96 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      transition={{ delay: 0.05 * index, duration: 0.55, ease: [0.2, 0.8, 0.2, 1] }}
+      whileHover={TOUCH ? undefined : { y: -8, scale: 1.02 }}
+      whileTap={{ scale: 0.97 }}
+    >
+      <span className="add-icon">
+        <IconPlus size={30} />
+      </span>
+      <strong>Add a song</strong>
+      <small>From a MIDI file (.mid). Find one for almost any song, then pick it here or drop it on this page.</small>
+    </motion.button>
+  );
+}
 
 function SongCard({ song, index, stars, onOpen }: { song: Song; index: number; stars: number; onOpen: () => void }) {
   const mx = useMotionValue(0.5);
@@ -190,8 +300,10 @@ function SongCard({ song, index, stars, onOpen }: { song: Song; index: number; s
         </span>
       )}
       <span className="card-info">
-        <strong>{song.title}</strong>
-        <span className="card-composer">{song.composer}</span>
+        <strong dir="auto">{song.title}</strong>
+        <span className="card-composer" dir="auto">
+          {song.composer}
+        </span>
         <span className="card-meta">
           <LevelDots level={song.level} />
           <span>{LEVEL_NAMES[song.level]}</span>

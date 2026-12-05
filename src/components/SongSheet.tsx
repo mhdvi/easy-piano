@@ -1,10 +1,10 @@
 import { motion } from 'framer-motion';
-import type { ReactElement } from 'react';
+import { useState, type ReactElement } from 'react';
 import type { Song } from '../music/types.ts';
 import { LEVEL_NAMES, songSeconds } from '../songs/index.ts';
 import { useProgress, useSettings, type PracticeMode } from '../state/store.ts';
 import { SongArt } from './SongArt.tsx';
-import { IconClose, IconEye, IconHourglass, IconMic, IconPlay, IconStar, IconWave } from './Icons.tsx';
+import { IconClose, IconEdit, IconEye, IconHourglass, IconMic, IconPlay, IconStar, IconTrash, IconWave } from './Icons.tsx';
 import { LevelDots, Segmented, Slider, Toggle, speedLabel } from './ui.tsx';
 
 const MODES: { value: PracticeMode; title: string; text: string; icon: ReactElement }[] = [
@@ -13,8 +13,24 @@ const MODES: { value: PracticeMode; title: string; text: string; icon: ReactElem
   { value: 'flow', title: 'Play along', text: 'The music keeps going. Keep up and earn stars.', icon: <IconWave /> },
 ];
 
-export function SongSheet({ song, onClose, onStart }: { song: Song; onClose: () => void; onStart: (s: Song) => void }) {
+export function SongSheet({
+  song,
+  onClose,
+  onStart,
+  mine = false,
+  onEdit,
+  onRemove,
+}: {
+  song: Song;
+  onClose: () => void;
+  onStart: (s: Song) => void;
+  /** one of the player's own songs: it can be changed or removed */
+  mine?: boolean;
+  onEdit?: () => void;
+  onRemove?: () => void;
+}) {
   const s = useSettings();
+  const [sure, setSure] = useState(false);
   const best = useProgress((p) => p.songs[song.id]);
   const hasLeft = song.notes.some((n) => n.hand === 'L');
 
@@ -33,8 +49,8 @@ export function SongSheet({ song, onClose, onStart }: { song: Song; onClose: () 
           <SongArt song={song} className="sheet-art-svg" />
           <div className="sheet-art-text">
             <span className="eyebrow">{song.mood}</span>
-            <h2>{song.title}</h2>
-            <span>{song.composer}</span>
+            <h2 dir="auto">{song.title}</h2>
+            <span dir="auto">{song.composer}</span>
             <p>{song.blurb}</p>
             <div className="sheet-meta">
               <LevelDots level={song.level} /> {LEVEL_NAMES[song.level]}
@@ -109,6 +125,16 @@ export function SongSheet({ song, onClose, onStart }: { song: Song; onClose: () 
           <motion.button className="cta" onClick={() => onStart(song)} whileHover={{ scale: 1.02 }} whileTap={{ scale: 0.97 }}>
             <IconPlay size={20} /> Let&apos;s play
           </motion.button>
+          {mine && (
+            <div className="my-song-actions">
+              <button className="btn ghost" onClick={onEdit}>
+                <IconEdit size={17} /> Change parts
+              </button>
+              <button className={`btn ghost ${sure ? 'danger' : ''}`} onClick={() => (sure ? onRemove?.() : setSure(true))} onBlur={() => setSure(false)}>
+                <IconTrash size={17} /> {sure ? 'Tap again to remove' : 'Remove'}
+              </button>
+            </div>
+          )}
         </div>
       </motion.div>
     </motion.div>
